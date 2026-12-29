@@ -7,6 +7,7 @@ plugins {
 android {
     namespace = "com.amiralizaheri.protectorai"
     compileSdk = 35
+    buildToolsVersion = "35.0.0"
 
     defaultConfig {
         applicationId = "com.amiralizaheri.protectorai"
@@ -36,6 +37,11 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions {
+        unitTests {
+            isIncludeAndroidResources = true
+        }
+    }
     packaging {
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
@@ -51,4 +57,14 @@ dependencies {
     implementation("androidx.compose.ui:ui-graphics")
     implementation("androidx.compose.material3:material3")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
+    testImplementation("org.robolectric:robolectric:4.14.1")
+    testImplementation("androidx.test:core-ktx:1.6.1")
+}
+
+tasks.withType<Test>().configureEach {
+    System.getProperty("robolectric.offline")?.let { systemProperty("robolectric.offline", it) }
+    System.getProperty("robolectric.dependency.dir")?.let {
+        systemProperty("robolectric.dependency.dir", it)
+    }
 }

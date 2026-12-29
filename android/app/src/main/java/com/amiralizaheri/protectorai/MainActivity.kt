@@ -51,6 +51,8 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import java.util.concurrent.Executors
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 /** Control order requested for the screen after an assistant response. */
 val responseControlOrder = listOf(
@@ -67,7 +69,7 @@ fun sampleResponse(userText: String, privateMode: Boolean): String {
     val privacy = if (privateMode) {
         "حالت خصوصی روشنه و این پیام واسه حافظه ذخیره نمی‌شه."
     } else {
-        "مدل واقعی هنوز وصل نیست و این فقط پاسخ نمونهٔ اسکلت اپه."
+        "مدل واقعی هنوز تنظیم نشده؛ نشانی سرویس و نام مدل رو توی تنظیمات مدل وارد کن."
     }
     return "پیامت رسید: «${userText.trim()}». $privacy"
 }
@@ -95,6 +97,12 @@ private fun ProtectorApp() {
     var status by remember { mutableStateOf("صفحهٔ گفت‌وگو خالی و ساده است.") }
     var privateMode by remember { mutableStateOf(false) }
     var showMemory by remember { mutableStateOf(false) }
+    var showModelSettings by remember { mutableStateOf(false) }
+    var sending by remember { mutableStateOf(false) }
+    val database = remember { ProtectorDatabase(context) }
+    val modelSettings = remember { ModelSettings(context) }
+    val executor = remember { Executors.newSingleThreadExecutor() }
+    DisposableEffect(executor) { onDispose { executor.shutdownNow() } }
     var showMore by remember { mutableStateOf(false) }
     var liveVoice by remember { mutableStateOf(false) }
     var tts by remember { mutableStateOf<TextToSpeech?>(null) }
@@ -127,11 +135,37 @@ private fun ProtectorApp() {
             status = "اول یه پیام بنویس یا با دیکتیشن بگو."
             return
         }
-        response = sampleResponse(clean, privateMode)
+        if (sending) {
+            status = "یه درخواست مدل در جریانه؛ صبر کن جوابش بیاد."
+            return
+        }
         draft = ""
-        status = "پاسخ نمونه آماده شد. مدل واقعی هنوز وصل نیست."
-        if (liveVoice) {
-            response?.let(::speak)
+        sending = true
+        status = "درخواست به مدل فرستاده شد؛ منتظر پاسخم."
+        val wasPrivate = privateMode
+        executor.execute {
+            val config = modelSettings.load()
+            val memories = if (wasPrivate) emptyList() else database.relevantMemories(clean)
+            val answer = try {
+                if (config.isConfigured) {
+                    OpenAiCompatibleModelClient().chat(config, clean, memories)
+                } else {
+                    sampleResponse(clean, wasPrivate)
+                }
+            } catch (error: Exception) {
+                error.message ?: "اتصال به مدل کامل نشد."
+            }
+            val decision = database.recordExchange(clean, answer, wasPrivate)
+            (context as? Activity)?.runOnUiThread {
+                response = answer
+                sending = false
+                status = if (config.isConfigured) {
+                    "پاسخ مدل آماده شد. ${decision.message}"
+                } else {
+                    "مدل واقعی تنظیم نشده. ${decision.message}"
+                }
+                if (liveVoice) speak(answer)
+            }
         }
     }
 
@@ -202,8 +236,18 @@ private fun ProtectorApp() {
         }
     }
 
+    if (showModelSettings) {
+        ModelSettingsScreen(
+            settings = modelSettings,
+            onBack = { showModelSettings = false },
+            onStatus = { status = it },
+        )
+        return
+    }
+
     if (showMemory) {
         MemoryScreen(
+            database = database,
             privateMode = privateMode,
             onPrivateModeChange = { enabled ->
                 privateMode = enabled
@@ -280,6 +324,13 @@ private fun ProtectorApp() {
                             },
                         )
                         DropdownMenuItem(
+                            text = { Text("تنظیمات مدل") },
+                            onClick = {
+                                showMore = false
+                                showModelSettings = true
+                            },
+                        )
+                        DropdownMenuItem(
                             text = { Text("پاک کردن گفت‌وگو") },
                             onClick = {
                                 showMore = false
@@ -352,19 +403,48 @@ private fun ProtectorApp() {
 
             Button(
                 onClick = { send() },
+                enabled = !sending,
                 modifier = Modifier.semantics { contentDescription = "ارسال پیام" },
-            ) { Text("ارسال پیام") }
+            ) { Text(if (sending) "در حال ارسال" else "ارسال پیام") }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = { showMemory = true },
+                modifier = Modifier.semantics { contentDescription = "حافظه" },
+            ) { Text("حافظه") }
+            OutlinedButton(
+                onClick = { showModelSettings = true },
+                modifier = Modifier.semantics { contentDescription = "تنظیمات مدل" },
+            ) { Text("تنظیمات مدل") }
         }
     }
 }
 
 @Composable
 private fun MemoryScreen(
+    database: ProtectorDatabase,
     privateMode: Boolean,
     onPrivateModeChange: (Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     var query by remember { mutableStateOf("") }
+    var refresh by remember { mutableStateOf(0) }
+    var localStatus by remember { mutableStateOf("حافظهٔ SQLite روی همین گوشی ذخیره می‌شه.") }
+    val active = remember(query, refresh) { database.memories(MemoryStatus.ACTIVE, query) }
+    val proposals = remember(query, refresh) { database.memories(MemoryStatus.PROPOSAL, query) }
+
+    fun kindLabel(kind: MemoryKind): String = when (kind) {
+        MemoryKind.CODE -> "حافظهٔ کد"
+        MemoryKind.PROJECT -> "حافظهٔ پروژه"
+        MemoryKind.PREFERENCE -> "ترجیح"
+        MemoryKind.FACT -> "خاطره"
+        MemoryKind.CONVERSATION -> "گفت‌وگو"
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -373,28 +453,22 @@ private fun MemoryScreen(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         Text("حافظه", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            text = localStatus,
+            modifier = Modifier.semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = localStatus
+            },
+        )
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
             label = { Text("جست‌وجوی حافظه") },
+            placeholder = { Text("مثلاً نام پروژه یا یه تیکه کد") },
             modifier = Modifier
                 .fillMaxWidth()
                 .semantics { contentDescription = "جست‌وجوی حافظه" },
         )
-        Button(
-            onClick = {},
-            modifier = Modifier.semantics { contentDescription = "پیشنهادهای تازهٔ حافظه" },
-        ) { Text("پیشنهادهای تازهٔ حافظه") }
-        Button(
-            onClick = {},
-            modifier = Modifier.semantics { contentDescription = "خاطره‌های فعال" },
-        ) { Text("خاطره‌های فعال") }
-        Button(
-            onClick = {},
-            modifier = Modifier.semantics {
-                contentDescription = "تعارض‌هایی که تصمیم لازم دارند"
-            },
-        ) { Text("تعارض‌هایی که تصمیم لازم دارند") }
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -403,13 +477,168 @@ private fun MemoryScreen(
             Text("حالت خصوصی بدون ذخیره")
             Switch(
                 checked = privateMode,
-                onCheckedChange = onPrivateModeChange,
+                onCheckedChange = {
+                    onPrivateModeChange(it)
+                    localStatus = if (it) {
+                        "حالت خصوصی روشن شد؛ پیام و خاطرهٔ تازه ذخیره نمی‌شه."
+                    } else {
+                        "حالت خصوصی خاموش شد."
+                    }
+                },
                 modifier = Modifier.semantics {
                     contentDescription = "حالت خصوصی بدون ذخیره"
                 },
             )
         }
-        Text("هستهٔ حافظه هنوز به رابط اندروید وصل نیست؛ این بخش اسکلت دسترس‌پذیر است.")
+
+        Text("پیشنهادهای تازهٔ حافظه", style = MaterialTheme.typography.titleMedium)
+        if (proposals.isEmpty()) {
+            Text("پیشنهاد تازه‌ای نیست.")
+        }
+        proposals.forEach { record ->
+            Text("${kindLabel(record.kind)}: ${record.text}")
+            Text(record.reason)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(
+                    onClick = {
+                        if (database.approve(record.id)) {
+                            localStatus = "خاطره تأیید و فعال شد."
+                            refresh++
+                        }
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = "تأیید خاطرهٔ ${record.text}"
+                    },
+                ) { Text("تأیید") }
+                OutlinedButton(
+                    onClick = {
+                        if (database.deleteMemory(record.id)) {
+                            localStatus = "پیشنهاد حافظه حذف شد."
+                            refresh++
+                        }
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = "رد و حذف پیشنهاد ${record.text}"
+                    },
+                ) { Text("رد و حذف") }
+            }
+        }
+
+        Text("خاطره‌های فعال", style = MaterialTheme.typography.titleMedium)
+        if (active.isEmpty()) {
+            Text("خاطرهٔ فعالی پیدا نشد.")
+        }
+        active.forEach { record ->
+            Text("${kindLabel(record.kind)}: ${record.text}")
+            Text(record.reason)
+            OutlinedButton(
+                onClick = {
+                    if (database.deleteMemory(record.id)) {
+                        localStatus = "خاطره حذف شد."
+                        refresh++
+                    }
+                },
+                modifier = Modifier.semantics {
+                    contentDescription = "حذف خاطرهٔ ${record.text}"
+                },
+            ) { Text("حذف خاطره") }
+        }
+
+        Text("تعارض‌هایی که تصمیم لازم دارند")
+        Text("در این نسخه تعارض خودکار ساخته نمی‌شه؛ پیشنهادهای حساس همین بالا واسه تصمیم تو می‌مونن.")
+        Button(
+            onClick = onBack,
+            modifier = Modifier.semantics { contentDescription = "برگشت به گفت‌وگو" },
+        ) { Text("برگشت به گفت‌وگو") }
+    }
+}
+
+@Composable
+private fun ModelSettingsScreen(
+    settings: ModelSettings,
+    onBack: () -> Unit,
+    onStatus: (String) -> Unit,
+) {
+    val initial = remember { settings.load() }
+    var endpoint by remember { mutableStateOf(initial.endpoint) }
+    var model by remember { mutableStateOf(initial.model) }
+    var apiKey by remember { mutableStateOf(initial.apiKey) }
+    var localStatus by remember {
+        mutableStateOf(
+            if (initial.isConfigured) {
+                "مدل تنظیم شده؛ کلید، اگه وارد شده باشه، رمزنگاری‌شده روی گوشی نگه داشته می‌شه."
+            } else {
+                "نشانی سرویس سازگار با OpenAI یا Workers AI و نام مدل رو وارد کن."
+            }
+        )
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("تنظیمات مدل", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            text = localStatus,
+            modifier = Modifier.semantics {
+                liveRegion = LiveRegionMode.Polite
+                contentDescription = localStatus
+            },
+        )
+        OutlinedTextField(
+            value = endpoint,
+            onValueChange = { endpoint = it },
+            label = { Text("نشانی سرویس مدل") },
+            placeholder = { Text("https://.../v1") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "نشانی سرویس مدل" },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = model,
+            onValueChange = { model = it },
+            label = { Text("نام مدل") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "نام مدل" },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = apiKey,
+            onValueChange = { apiKey = it },
+            label = { Text("کلید مدل، اختیاری و محرمانه") },
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "کلید مدل، اختیاری و محرمانه" },
+            singleLine = true,
+        )
+        Text("کلید داخل کد یا حافظه نوشته نمی‌شه؛ با Android Keystore رمزنگاری و فقط روی گوشی ذخیره می‌شه.")
+        Button(
+            onClick = {
+                try {
+                    OpenAiCompatibleModelClient.chatCompletionsUrl(endpoint)
+                    settings.save(ModelConfig(endpoint, model, apiKey))
+                    localStatus = "تنظیمات مدل ذخیره شد."
+                    onStatus(localStatus)
+                } catch (error: Exception) {
+                    localStatus = error.message ?: "تنظیمات مدل ذخیره نشد."
+                }
+            },
+            modifier = Modifier.semantics { contentDescription = "ذخیرهٔ تنظیمات مدل" },
+        ) { Text("ذخیرهٔ تنظیمات مدل") }
+        OutlinedButton(
+            onClick = {
+                settings.clearKey()
+                apiKey = ""
+                localStatus = "کلید ذخیره‌شده حذف شد."
+                onStatus(localStatus)
+            },
+            modifier = Modifier.semantics { contentDescription = "حذف کلید مدل" },
+        ) { Text("حذف کلید مدل") }
         Button(
             onClick = onBack,
             modifier = Modifier.semantics { contentDescription = "برگشت به گفت‌وگو" },
