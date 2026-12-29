@@ -22,23 +22,44 @@ data class ModelConfig(val endpoint: String = "", val model: String = "", val ap
 
 class ModelSettings(context: Context) {
     private val prefs = context.getSharedPreferences("model-settings", Context.MODE_PRIVATE)
+    private val vault = SecureVaultDatabase(context)
 
-    fun load(): ModelConfig = ModelConfig(
-        endpoint = prefs.getString("endpoint", "").orEmpty(),
-        model = prefs.getString("model", "").orEmpty(),
-        apiKey = decrypt(prefs.getString("api_key_encrypted", "").orEmpty()),
-    )
+    fun load(): ModelConfig {
+        val vaultEntry = vault.findByTitle(MODEL_KEY_TITLE)
+        val key = if (vaultEntry != null) {
+            runCatching {
+                vault.useInternally(vaultEntry.id, "اتصال داخلی به سرویس مدل", userApproved = true)
+            }.getOrDefault("")
+        } else {
+            decrypt(prefs.getString("api_key_encrypted", "").orEmpty())
+        }
+        return ModelConfig(
+            endpoint = prefs.getString("endpoint", "").orEmpty(),
+            model = prefs.getString("model", "").orEmpty(),
+            apiKey = key,
+        )
+    }
 
     fun save(config: ModelConfig) {
         prefs.edit()
             .putString("endpoint", config.endpoint.trim())
             .putString("model", config.model.trim())
-            .putString("api_key_encrypted", encrypt(config.apiKey.trim()))
+            .remove("api_key_encrypted")
             .apply()
+        val key = config.apiKey.trim()
+        if (key.isNotBlank()) {
+            vault.findByTitle(MODEL_KEY_TITLE)?.let { vault.delete(it.id, userApproved = true) }
+            vault.add(MODEL_KEY_TITLE, "کلید API", key, service = "سرویس مدل", username = "")
+        }
     }
 
     fun clearKey() {
         prefs.edit().remove("api_key_encrypted").apply()
+        vault.findByTitle(MODEL_KEY_TITLE)?.let { vault.delete(it.id, userApproved = true) }
+    }
+
+    companion object {
+        const val MODEL_KEY_TITLE = "کلید مدل"
     }
 
     private fun secretKey(): SecretKey {

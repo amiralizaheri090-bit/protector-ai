@@ -24,7 +24,9 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
@@ -98,6 +100,13 @@ private fun ProtectorApp() {
     var privateMode by remember { mutableStateOf(false) }
     var showMemory by remember { mutableStateOf(false) }
     var showModelSettings by remember { mutableStateOf(false) }
+    var showAgent by remember { mutableStateOf(false) }
+    var showResearch by remember { mutableStateOf(false) }
+    var showExtensions by remember { mutableStateOf(false) }
+    var showQueue by remember { mutableStateOf(false) }
+    var showVault by remember { mutableStateOf(false) }
+    var agentMode by remember { mutableStateOf("Chat") }
+    var secureCardText by remember { mutableStateOf<String?>(null) }
     var sending by remember { mutableStateOf(false) }
     val database = remember { ProtectorDatabase(context) }
     val modelSettings = remember { ModelSettings(context) }
@@ -133,6 +142,12 @@ private fun ProtectorApp() {
         val clean = text.trim()
         if (clean.isEmpty()) {
             status = "اول یه پیام بنویس یا با دیکتیشن بگو."
+            return
+        }
+        if (SecretIntent.shouldOpenSecureCard(clean)) {
+            secureCardText = clean
+            draft = ""
+            status = "کارت ورود امن باز شد؛ مقدار را فقط همان‌جا وارد کن تا مستقیم در حافظهٔ امن کوچک ذخیره شود."
             return
         }
         if (sending) {
@@ -236,6 +251,43 @@ private fun ProtectorApp() {
         }
     }
 
+    secureCardText?.let { triggerText ->
+        SecureEntryCard(
+            suggestedType = SecretIntent.suggestedType(triggerText),
+            suggestedService = SecretIntent.suggestedService(triggerText),
+            onDismiss = {
+                secureCardText = null
+                status = "کارت ورود امن لغو شد؛ چیزی ذخیره نشد."
+            },
+            onSaved = { message ->
+                secureCardText = null
+                status = message
+                response = message
+            },
+        )
+    }
+
+    if (showAgent) {
+        AgentScreen(database, privateMode, agentMode) { showAgent = false }
+        return
+    }
+    if (showResearch) {
+        ResearchScreen(database, privateMode) { showResearch = false }
+        return
+    }
+    if (showExtensions) {
+        ExtensionsScreen(database, privateMode) { showExtensions = false }
+        return
+    }
+    if (showQueue) {
+        QueueScreen(database) { showQueue = false }
+        return
+    }
+    if (showVault) {
+        SecureVaultScreen { showVault = false }
+        return
+    }
+
     if (showModelSettings) {
         ModelSettingsScreen(
             settings = modelSettings,
@@ -331,6 +383,26 @@ private fun ProtectorApp() {
                             },
                         )
                         DropdownMenuItem(
+                            text = { Text("ایجنت Code") },
+                            onClick = { showMore = false; agentMode = "Code"; showAgent = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("پژوهش وب") },
+                            onClick = { showMore = false; showResearch = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("افزونه‌ها و MCP") },
+                            onClick = { showMore = false; showExtensions = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("صف کارها") },
+                            onClick = { showMore = false; showQueue = true },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("حافظهٔ امن کوچک") },
+                            onClick = { showMore = false; showVault = true },
+                        )
+                        DropdownMenuItem(
                             text = { Text("پاک کردن گفت‌وگو") },
                             onClick = {
                                 showMore = false
@@ -421,6 +493,40 @@ private fun ProtectorApp() {
                 modifier = Modifier.semantics { contentDescription = "تنظیمات مدل" },
             ) { Text("تنظیمات مدل") }
         }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = { agentMode = "Chat"; showAgent = true },
+                modifier = Modifier.semantics { contentDescription = "بخش Chat ایجنت" },
+            ) { Text("Chat") }
+            OutlinedButton(
+                onClick = { agentMode = "Code"; showAgent = true },
+                modifier = Modifier.semantics { contentDescription = "بخش Code ایجنت" },
+            ) { Text("Code") }
+            OutlinedButton(
+                onClick = { showResearch = true },
+                modifier = Modifier.semantics { contentDescription = "پژوهش وب" },
+            ) { Text("پژوهش") }
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            OutlinedButton(
+                onClick = { showExtensions = true },
+                modifier = Modifier.semantics { contentDescription = "افزونه‌ها، مهارت‌ها و MCP" },
+            ) { Text("افزونه و MCP") }
+            OutlinedButton(
+                onClick = { showQueue = true },
+                modifier = Modifier.semantics { contentDescription = "صف کارها" },
+            ) { Text("صف کارها") }
+            OutlinedButton(
+                onClick = { showVault = true },
+                modifier = Modifier.semantics { contentDescription = "حافظهٔ امن کوچک" },
+            ) { Text("حافظهٔ امن کوچک") }
+        }
     }
 }
 
@@ -436,6 +542,13 @@ private fun MemoryScreen(
     var localStatus by remember { mutableStateOf("حافظهٔ SQLite روی همین گوشی ذخیره می‌شه.") }
     val active = remember(query, refresh) { database.memories(MemoryStatus.ACTIVE, query) }
     val proposals = remember(query, refresh) { database.memories(MemoryStatus.PROPOSAL, query) }
+    var folderName by remember { mutableStateOf("") }
+    var folderColor by remember { mutableStateOf("آبی") }
+    var selectedIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var triggerDrafts by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+    var relationTarget by remember { mutableStateOf("") }
+    var relationName by remember { mutableStateOf("مرتبط با") }
+    var confirmDeleteSelected by remember { mutableStateOf(false) }
 
     fun kindLabel(kind: MemoryKind): String = when (kind) {
         MemoryKind.CODE -> "حافظهٔ کد"
@@ -491,6 +604,89 @@ private fun MemoryScreen(
             )
         }
 
+        Text("پوشه‌های حافظه", style = MaterialTheme.typography.titleMedium)
+        OutlinedTextField(
+            value = folderName, onValueChange = { folderName = it },
+            label = { Text("نام پوشهٔ تازه") },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "نام پوشهٔ تازه" },
+        )
+        OutlinedTextField(
+            value = folderColor, onValueChange = { folderColor = it },
+            label = { Text("رنگ پوشه با نام فارسی") },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "رنگ پوشه با نام فارسی" },
+        )
+        Button(
+            onClick = {
+                try {
+                    val folder = database.createFolder(folderName, folderColor)
+                    folderName = ""
+                    localStatus = "پوشهٔ «${folder.name}» ساخته شد."
+                    refresh++
+                } catch (error: Exception) {
+                    localStatus = error.message ?: "ساخت پوشه کامل نشد."
+                }
+            },
+            modifier = Modifier.semantics { contentDescription = "ساخت پوشهٔ حافظه" },
+        ) { Text("ساخت پوشه") }
+        val folders = remember(refresh) { database.folders() }
+        if (folders.isEmpty()) Text("هنوز پوشه‌ای نیست.")
+        folders.forEach { folder ->
+            Text("پوشه: ${folder.name}؛ رنگ: ${folder.colorName}")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val count = database.moveMemories(selectedIds, folder.id)
+                        localStatus = "$count خاطره به پوشهٔ «${folder.name}» رفت."
+                        selectedIds = emptySet()
+                        refresh++
+                    },
+                    modifier = Modifier.semantics { contentDescription = "بردن خاطره‌های انتخاب‌شده به پوشهٔ ${folder.name}" },
+                ) { Text("بردن انتخاب‌شده‌ها به این پوشه") }
+                OutlinedButton(
+                    onClick = {
+                        database.deleteFolder(folder.id)
+                        localStatus = "پوشهٔ «${folder.name}» حذف شد؛ خاطره‌ها حذف نشدن."
+                        refresh++
+                    },
+                    modifier = Modifier.semantics { contentDescription = "حذف پوشهٔ ${folder.name}" },
+                ) { Text("حذف پوشه") }
+            }
+        }
+        if (selectedIds.isNotEmpty()) {
+            Text("${selectedIds.size} خاطره انتخاب شده.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedButton(
+                    onClick = {
+                        val count = database.moveMemories(selectedIds, null)
+                        localStatus = "$count خاطره از پوشه بیرون آمد."
+                        selectedIds = emptySet(); refresh++
+                    },
+                    modifier = Modifier.semantics { contentDescription = "بیرون آوردن خاطره‌های انتخاب‌شده از پوشه" },
+                ) { Text("بیرون آوردن از پوشه") }
+                OutlinedButton(
+                    onClick = { confirmDeleteSelected = true },
+                    modifier = Modifier.semantics { contentDescription = "حذف خاطره‌های انتخاب‌شده" },
+                ) { Text("حذف انتخاب‌شده‌ها") }
+            }
+        }
+        if (confirmDeleteSelected) {
+            AlertDialog(
+                onDismissRequest = { confirmDeleteSelected = false },
+                title = { Text("حذف چند خاطره") },
+                text = { Text("${selectedIds.size} خاطره حذف شود؟") },
+                confirmButton = {
+                    Button(onClick = {
+                        val count = database.deleteMemories(selectedIds)
+                        localStatus = "$count خاطره حذف شد."
+                        selectedIds = emptySet(); confirmDeleteSelected = false; refresh++
+                    }) { Text("تأیید حذف") }
+                },
+                dismissButton = {
+                    OutlinedButton(onClick = { confirmDeleteSelected = false }) { Text("انجام نده") }
+                },
+            )
+        }
+
         Text("پیشنهادهای تازهٔ حافظه", style = MaterialTheme.typography.titleMedium)
         if (proposals.isEmpty()) {
             Text("پیشنهاد تازه‌ای نیست.")
@@ -529,8 +725,55 @@ private fun MemoryScreen(
             Text("خاطرهٔ فعالی پیدا نشد.")
         }
         active.forEach { record ->
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Checkbox(
+                    checked = record.id in selectedIds,
+                    onCheckedChange = { checked ->
+                        selectedIds = if (checked) selectedIds + record.id else selectedIds - record.id
+                    },
+                    modifier = Modifier.semantics { contentDescription = "انتخاب خاطرهٔ ${record.text}" },
+                )
+                Text("انتخاب خاطره")
+            }
             Text("${kindLabel(record.kind)}: ${record.text}")
             Text(record.reason)
+            Text("منبع: ${record.source}")
+            val folder = folders.firstOrNull { it.id == record.folderId }
+            Text("پوشه: ${folder?.name ?: "بدون پوشه"}")
+            var triggerText by remember(record.id, refresh) {
+                mutableStateOf(triggerDrafts[record.id] ?: record.triggerWords)
+            }
+            var triggerOnly by remember(record.id, refresh) { mutableStateOf(record.triggerOnly) }
+            OutlinedTextField(
+                value = triggerText,
+                onValueChange = {
+                    triggerText = it
+                    triggerDrafts = triggerDrafts + (record.id to it)
+                },
+                label = { Text("کلمه‌های فعال‌ساز، با ویرگول جدا کن") },
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = "کلمه‌های فعال‌ساز خاطرهٔ ${record.text}"
+                },
+            )
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("فقط با کلمهٔ فعال‌ساز بیاید")
+                Switch(
+                    checked = triggerOnly,
+                    onCheckedChange = { triggerOnly = it },
+                    modifier = Modifier.semantics {
+                        contentDescription = "فقط با کلمهٔ فعال‌ساز بیاید برای خاطرهٔ ${record.text}"
+                    },
+                )
+            }
+            OutlinedButton(
+                onClick = {
+                    if (database.updateMemoryShape(record.id, record.folderId, triggerText, triggerOnly)) {
+                        localStatus = "فعال‌ساز خاطره ذخیره شد."
+                        refresh++
+                    }
+                },
+                modifier = Modifier.semantics { contentDescription = "ذخیرهٔ فعال‌ساز خاطرهٔ ${record.text}" },
+            ) { Text("ذخیرهٔ فعال‌ساز") }
             OutlinedButton(
                 onClick = {
                     if (database.deleteMemory(record.id)) {
@@ -542,6 +785,34 @@ private fun MemoryScreen(
                     contentDescription = "حذف خاطرهٔ ${record.text}"
                 },
             ) { Text("حذف خاطره") }
+        }
+
+        Text("نقشهٔ ارتباط خاطره‌ها", style = MaterialTheme.typography.titleMedium)
+        Text(database.relationMapText())
+        if (active.size >= 2) {
+            OutlinedTextField(
+                value = relationName, onValueChange = { relationName = it },
+                label = { Text("نام رابطه") },
+                modifier = Modifier.fillMaxWidth().semantics { contentDescription = "نام رابطهٔ خاطره‌ها" },
+            )
+            Text("واسه ساخت رابطه، دو خاطره را انتخاب کن و دکمهٔ زیر را بزن.")
+            Button(
+                onClick = {
+                    val ids = selectedIds.toList()
+                    if (ids.size != 2) {
+                        localStatus = "دقیقاً دو خاطره انتخاب کن."
+                    } else {
+                        try {
+                            database.addRelation(ids[0], ids[1], relationName)
+                            localStatus = "رابطهٔ خاطره‌ها ثبت شد."
+                            selectedIds = emptySet(); refresh++
+                        } catch (error: Exception) {
+                            localStatus = error.message ?: "ثبت رابطه کامل نشد."
+                        }
+                    }
+                },
+                modifier = Modifier.semantics { contentDescription = "ساخت رابطه بین دو خاطرهٔ انتخاب‌شده" },
+            ) { Text("ساخت رابطه") }
         }
 
         Text("تعارض‌هایی که تصمیم لازم دارند")
