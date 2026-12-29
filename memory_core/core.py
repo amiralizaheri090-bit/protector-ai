@@ -85,6 +85,10 @@ class ConfirmationRequiredError(MemoryCoreError):
     """Raised when an operation needs explicit user confirmation."""
 
 
+class PrivateModeError(MemoryCoreError):
+    """Raised when private mode forbids storing a new memory."""
+
+
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -279,6 +283,26 @@ class MemoryCore:
     def set_auto_learning(self, enabled: bool, actor: str = "user") -> None:
         self.set_policy("auto_learning", "enabled" if enabled else "disabled", actor=actor)
 
+    def set_private_mode(self, enabled: bool, actor: str = "user") -> None:
+        """Turn private mode on or off.
+
+        Private mode is a hard storage boundary: while it is enabled, new
+        memories, sources and events are refused instead of being silently
+        queued for later.
+        """
+
+        self.set_policy("private_mode", "enabled" if enabled else "disabled", actor=actor)
+
+    @property
+    def private_mode_enabled(self) -> bool:
+        return self._policy("private_mode", "disabled") == "enabled"
+
+    def _assert_storage_allowed(self) -> None:
+        if self.private_mode_enabled:
+            raise PrivateModeError(
+                "Private mode is enabled; nothing was stored. Turn it off explicitly to save memory."
+            )
+
     @staticmethod
     def _assert_no_secret(text: str, structured: Mapping[str, Any]) -> None:
         if _contains_secret_key(structured) or _SECRET_ASSIGNMENT_RE.search(text):
@@ -301,6 +325,7 @@ class MemoryCore:
         event_at: str | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        self._assert_storage_allowed()
         if exact_text:
             self._assert_no_secret(exact_text, metadata or {})
         source_id = _new_id("source")
@@ -349,6 +374,7 @@ class MemoryCore:
         occurred_at: str | None = None,
         metadata: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
+        self._assert_storage_allowed()
         if exact_text:
             self._assert_no_secret(exact_text, metadata or {})
         event_id = _new_id("event")
@@ -558,10 +584,10 @@ class MemoryCore:
             )
         ]
         moved_relations = [
-            row[0]
+            dict(row)
             for row in self.conn.execute(
                 """
-                SELECT id FROM relations
+                SELECT id, from_entity_id, to_entity_id FROM relations
                 WHERE from_entity_id = ? OR to_entity_id = ?
                 """,
                 (source_entity_id, source_entity_id),
@@ -610,7 +636,8 @@ class MemoryCore:
                     "target_entity_id": target_entity_id,
                     "moved_memory_ids": moved_memories,
                     "moved_alias_ids": moved_aliases,
-                    "moved_relation_ids": moved_relations,
+                    "moved_relation_ids": [item["id"] for item in moved_relations],
+                    "moved_relations": moved_relations,
                 },
             )
         return self.get_entity(target_entity_id)
@@ -647,9 +674,20 @@ class MemoryCore:
                     "UPDATE entity_aliases SET entity_id = ? WHERE id = ?",
                     (source_entity_id, alias_id),
                 )
-            # Relation direction is restored only where the merge record proves
-            # the relation belonged to the source entity.  The prototype keeps
-            # the relation itself intact and marks the split in audit history.
+            for relation in details.get("moved_relations", []):
+                self.conn.execute(
+                    """
+                    UPDATE relations
+                    SET from_entity_id = ?, to_entity_id = ?, updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        relation["from_entity_id"],
+                        relation["to_entity_id"],
+                        _now(),
+                        relation["id"],
+                    ),
+                )
             self.conn.execute(
                 """
                 UPDATE entities
@@ -727,6 +765,7 @@ class MemoryCore:
         return conflicts
 
     def propose_memory(self, item: MemoryInput, *, actor: str = "system") -> MemoryResult:
+        self._assert_storage_allowed()
         text = item.text.strip()
         if not text:
             raise MemoryCoreError("Memory text must not be empty.")
@@ -888,6 +927,67 @@ class MemoryCore:
 
     def get_memory(self, memory_id: str) -> dict[str, Any]:
         return self._memory_dict(self._get_memory_row(memory_id))
+
+    def explain_memory(self, memory_id: str) -> dict[str, Any]:
+        """Explain provenance and current use of one memory.
+
+        This is the data behind the accessible "why is this stored?" screen:
+        exact text, source evidence, entities, proposals, revisions and
+        conflicts stay separate instead of being flattened into a summary.
+        """
+
+        memory = self.get_memory(memory_id)
+        sources = []
+        for row in self.conn.execute(
+            """
+            SELECT ms.*, s.source_type, s.title, s.uri, s.captured_at,
+                   e.event_type, e.exact_text AS event_exact_text,
+                   e.occurred_at, e.recorded_at AS event_recorded_at
+            FROM memory_sources ms
+            LEFT JOIN sources s ON s.id = ms.source_id
+            LEFT JOIN events e ON e.id = ms.event_id
+            WHERE ms.memory_id = ?
+            ORDER BY ms.created_at
+            """,
+            (memory_id,),
+        ):
+            sources.append(dict(row))
+        entities = [self.get_entity(entity_id) for entity_id in memory["entity_ids"]]
+        proposals = [
+            dict(row)
+            for row in self.conn.execute(
+                "SELECT * FROM memory_proposals WHERE memory_id = ? ORDER BY created_at",
+                (memory_id,),
+            )
+        ]
+        revisions = []
+        for row in self.conn.execute(
+            "SELECT * FROM memory_revisions WHERE memory_id = ? ORDER BY created_at",
+            (memory_id,),
+        ):
+            revision = dict(row)
+            revision["previous"] = _json_loads(revision.pop("previous_json"), {})
+            revision["next"] = _json_loads(revision.pop("next_json"), {})
+            revisions.append(revision)
+        conflicts = [
+            conflict
+            for conflict in self.list_conflicts(status=None)
+            if memory_id in conflict["memory_ids"]
+        ]
+        return {
+            "memory": memory,
+            "sources": sources,
+            "entities": entities,
+            "proposals": proposals,
+            "revisions": revisions,
+            "conflicts": conflicts,
+            "why_stored": (
+                proposals[-1]["proposal_reason"] if proposals else "unknown"
+            ),
+            "currently_usable": (
+                memory["status"] == "active" and memory["use_policy"] == "allowed"
+            ),
+        }
 
     def list_memories(
         self,
@@ -1406,8 +1506,24 @@ class MemoryCore:
         """
 
         self.get_memory(memory_id)
+        now = _now()
         with self.conn:
             self.conn.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+            self.conn.execute(
+                """
+                INSERT INTO sync_operations(
+                    id, device_id, operation_type, target_type, target_id,
+                    payload_json, base_version, created_at, applied_at
+                ) VALUES (?, 'local', 'hard_delete_tombstone', 'memory', ?, ?, NULL, ?, ?)
+                """,
+                (
+                    _new_id("sync"),
+                    memory_id,
+                    _json_dumps({"text_stored": False}),
+                    now,
+                    now,
+                ),
+            )
             self._audit("memory_hard_deleted", "memory", memory_id, actor)
 
     # ------------------------------------------------------------------
@@ -1419,13 +1535,181 @@ class MemoryCore:
             tables[table] = [
                 dict(row) for row in self.conn.execute(f"SELECT * FROM {table}")
             ]
-        return {
+        payload = {
             "format": "protector-ai-memory-core",
-            "format_version": 1,
+            "format_version": 2,
             "exported_at": _now(),
             "tables": tables,
             "counts": {table: len(rows) for table, rows in tables.items()},
         }
+        payload["checksum_sha256"] = hashlib.sha256(
+            _json_dumps(tables).encode("utf-8")
+        ).hexdigest()
+        return payload
+
+    @staticmethod
+    def _validate_export(data: Mapping[str, Any]) -> Mapping[str, Any]:
+        if data.get("format") != "protector-ai-memory-core":
+            raise MemoryCoreError("Unsupported memory export format.")
+        if data.get("format_version") not in {1, 2}:
+            raise MemoryCoreError("Unsupported memory export version.")
+        tables = data.get("tables")
+        if not isinstance(tables, Mapping):
+            raise MemoryCoreError("Export data has no tables object.")
+        checksum = data.get("checksum_sha256")
+        if checksum:
+            actual = hashlib.sha256(_json_dumps(tables).encode("utf-8")).hexdigest()
+            if actual != checksum:
+                raise MemoryCoreError("Memory export checksum does not match; nothing was imported.")
+        return tables
+
+    def _table_columns(self, table: str) -> list[str]:
+        return [row[1] for row in self.conn.execute(f"PRAGMA table_info({table})")]
+
+    def _row_identity(self, table: str, row: Mapping[str, Any]) -> tuple[Any, ...]:
+        if table == "memory_sources":
+            return (
+                row.get("memory_id"),
+                row.get("source_id"),
+                row.get("event_id"),
+                row.get("source_role"),
+            )
+        if table == "memory_entities":
+            return (row.get("memory_id"), row.get("entity_id"), row.get("role"))
+        if table == "conflict_items":
+            return (row.get("conflict_id"), row.get("memory_id"))
+        if table == "memory_policies":
+            return (row.get("policy_key"),)
+        return (row.get("id"),)
+
+    @staticmethod
+    def _blocked_by_tombstone(
+        table: str, row: Mapping[str, Any], tombstones: set[str]
+    ) -> bool:
+        if not tombstones:
+            return False
+        if table == "memories":
+            return row.get("id") in tombstones
+        return any(
+            row.get(field) in tombstones
+            for field in (
+                "memory_id",
+                "resolution_memory_id",
+                "source_memory_id",
+                "supersedes_memory_id",
+                "superseded_by_memory_id",
+            )
+        )
+
+    def preview_import(self, data: Mapping[str, Any]) -> dict[str, Any]:
+        """Preview a backup merge without changing the database."""
+
+        tables = self._validate_export(data)
+        tombstones = {
+            row[0]
+            for row in self.conn.execute(
+                """
+                SELECT target_id FROM sync_operations
+                WHERE operation_type = 'hard_delete_tombstone'
+                  AND target_type = 'memory'
+                """
+            )
+        }
+        summary: dict[str, dict[str, int]] = {}
+        differing: list[dict[str, Any]] = []
+        blocked_by_tombstone: list[str] = []
+        for table in _EXPORT_TABLES:
+            columns = self._table_columns(table)
+            existing = {
+                self._row_identity(table, dict(row)): dict(row)
+                for row in self.conn.execute(f"SELECT * FROM {table}")
+            }
+            counts = {"new": 0, "identical": 0, "differing": 0, "blocked": 0}
+            for incoming in tables.get(table, []):
+                if self._blocked_by_tombstone(table, incoming, tombstones):
+                    counts["blocked"] += 1
+                    if table == "memories":
+                        blocked_by_tombstone.append(str(incoming.get("id")))
+                    continue
+                identity = self._row_identity(table, incoming)
+                current = existing.get(identity)
+                if current is None:
+                    counts["new"] += 1
+                elif all(current.get(column) == incoming.get(column) for column in columns):
+                    counts["identical"] += 1
+                else:
+                    counts["differing"] += 1
+                    differing.append({"table": table, "identity": list(identity)})
+            summary[table] = counts
+        return {
+            "tables": summary,
+            "differing": differing,
+            "blocked_by_tombstone": blocked_by_tombstone,
+            "would_overwrite": False,
+        }
+
+    def preview_import_json(self, path: str | Path) -> dict[str, Any]:
+        return self.preview_import(json.loads(Path(path).read_text(encoding="utf-8")))
+
+    def merge_import(self, data: Mapping[str, Any], *, actor: str = "user") -> dict[str, Any]:
+        """Merge a backup without overwriting existing rows.
+
+        Missing rows are inserted. Identical rows are skipped. A row with
+        the same identity but different content is reported and left alone,
+        so restoring a backup can never silently replace current memory.
+        Hard-deleted memory IDs stay deleted through tombstones.
+        """
+
+        self._assert_storage_allowed()
+        tables = self._validate_export(data)
+        preview = self.preview_import(data)
+        inserted: dict[str, int] = {}
+        with self.conn:
+            self.conn.execute("PRAGMA foreign_keys = OFF")
+            try:
+                for table in _EXPORT_TABLES:
+                    columns = self._table_columns(table)
+                    existing = {
+                        self._row_identity(table, dict(row)): dict(row)
+                        for row in self.conn.execute(f"SELECT * FROM {table}")
+                    }
+                    placeholders = ",".join("?" for _ in columns)
+                    sql = (
+                        f"INSERT INTO {table}({','.join(columns)}) "
+                        f"VALUES ({placeholders})"
+                    )
+                    count = 0
+                    tombstones = set(preview["blocked_by_tombstone"])
+                    for incoming in tables.get(table, []):
+                        if self._blocked_by_tombstone(table, incoming, tombstones):
+                            continue
+                        identity = self._row_identity(table, incoming)
+                        if identity in existing:
+                            continue
+                        self.conn.execute(sql, [incoming.get(column) for column in columns])
+                        existing[identity] = dict(incoming)
+                        count += 1
+                    inserted[table] = count
+            finally:
+                self.conn.execute("PRAGMA foreign_keys = ON")
+            self._audit(
+                "memory_backup_merged",
+                "memory_database",
+                None,
+                actor,
+                {
+                    "inserted": inserted,
+                    "differing_count": len(preview["differing"]),
+                    "blocked_by_tombstone": preview["blocked_by_tombstone"],
+                },
+            )
+        integrity = self.integrity_check()
+        if not integrity["ok"]:
+            raise MemoryCoreError(f"Merged database failed integrity check: {integrity}")
+        return {"inserted": inserted, "preview": preview, "stats": self.stats()}
+
+    def merge_import_json(self, path: str | Path) -> dict[str, Any]:
+        return self.merge_import(json.loads(Path(path).read_text(encoding="utf-8")))
 
     def export_json(self, path: str | Path) -> Path:
         output = Path(path)
@@ -1437,8 +1721,7 @@ class MemoryCore:
         return output
 
     def import_data(self, data: Mapping[str, Any]) -> dict[str, int]:
-        if data.get("format") != "protector-ai-memory-core":
-            raise MemoryCoreError("Unsupported memory export format.")
+        tables = self._validate_export(data)
         existing = self.conn.execute(
             """
             SELECT
@@ -1449,10 +1732,6 @@ class MemoryCore:
         ).fetchone()[0]
         if existing:
             raise MemoryCoreError("Import requires an empty memory database.")
-        tables = data.get("tables")
-        if not isinstance(tables, Mapping):
-            raise MemoryCoreError("Export data has no tables object.")
-
         with self.conn:
             self.conn.execute("PRAGMA foreign_keys = OFF")
             try:
@@ -1539,5 +1818,6 @@ __all__ = [
     "MemoryCoreError",
     "MemoryInput",
     "MemoryResult",
+    "PrivateModeError",
     "SecretValueError",
 ]

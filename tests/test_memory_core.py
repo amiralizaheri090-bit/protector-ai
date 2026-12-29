@@ -14,6 +14,7 @@ from memory_core import (  # noqa: E402
     ConfirmationRequiredError,
     MemoryCore,
     MemoryInput,
+    PrivateModeError,
     SecretValueError,
     normalize_text,
 )
@@ -272,6 +273,98 @@ class MemoryCoreTests(unittest.TestCase):
         packaged = (PROJECT_ROOT / "memory_core" / "schema.sql").read_bytes()
         documented = (PROJECT_ROOT / "docs" / "memory-core-schema.sql").read_bytes()
         self.assertEqual(packaged, documented)
+
+    def test_private_mode_is_a_hard_storage_boundary(self) -> None:
+        self.core.set_private_mode(True)
+        with self.assertRaises(PrivateModeError):
+            self.core.add_memory("این متن در حالت خصوصی نباید ذخیره شود.")
+        with self.assertRaises(PrivateModeError):
+            self.core.add_event("message", exact_text="متن خصوصی نمونه")
+        self.assertEqual(self.core.stats()["memories"], 0)
+        self.assertEqual(self.core.stats()["events"], 0)
+        self.core.set_private_mode(False)
+        self.assertTrue(self.core.add_memory("بعد از خاموش شدن حالت خصوصی ذخیره می‌شود.").auto_activated)
+
+    def test_explain_memory_keeps_provenance_separate(self) -> None:
+        entity = self.core.add_entity("شخص نمونهٔ منبع")
+        source = self.core.add_source("user_message", title="پیام ساختگی")
+        event = self.core.add_event(
+            "message", exact_text="متن دقیق ساختگی", source_id=source["id"]
+        )
+        result = self.core.add_memory(
+            "شخص نمونهٔ منبع در آزمون توضیح حضور دارد.",
+            entity_ids=[entity["id"]],
+            source_id=source["id"],
+            event_id=event["id"],
+            quote_text="متن دقیق ساختگی",
+        )
+        explanation = self.core.explain_memory(result.memory["id"])
+        self.assertEqual(explanation["sources"][0]["event_exact_text"], "متن دقیق ساختگی")
+        self.assertEqual(explanation["entities"][0]["canonical_name"], "شخص نمونهٔ منبع")
+        self.assertEqual(explanation["why_stored"], "low_risk_direct_user")
+        self.assertTrue(explanation["currently_usable"])
+
+    def test_backup_preview_merge_checksum_and_tombstone(self) -> None:
+        kept = self.core.add_memory("خاطرهٔ مشترک پشتیبان نمونه است.")
+        removed = self.core.add_memory("خاطرهٔ حذف کامل نباید برگردد.")
+        backup = self.core.export_data()
+        self.assertEqual(backup["format_version"], 2)
+        self.assertIn("checksum_sha256", backup)
+
+        target = MemoryCore(":memory:")
+        try:
+            target.add_memory("خاطرهٔ فعلی دستگاه مقصد نمونه است.")
+            preview = target.preview_import(backup)
+            self.assertFalse(preview["would_overwrite"])
+            self.assertEqual(preview["tables"]["memories"]["new"], 2)
+            merged = target.merge_import(backup)
+            self.assertEqual(merged["inserted"]["memories"], 2)
+            self.assertEqual(target.get_memory(kept.memory["id"])["text"], kept.memory["text"])
+            again = target.merge_import(backup)
+            self.assertEqual(again["inserted"]["memories"], 0)
+        finally:
+            target.close()
+
+        self.core.hard_delete(removed.memory["id"])
+        preview = self.core.preview_import(backup)
+        self.assertEqual(preview["blocked_by_tombstone"], [removed.memory["id"]])
+        merged = self.core.merge_import(backup)
+        self.assertEqual(merged["inserted"]["memories"], 0)
+        with self.assertRaises(Exception):
+            self.core.get_memory(removed.memory["id"])
+
+        damaged = json.loads(json.dumps(backup))
+        damaged["tables"]["memories"][0]["text"] = "متن دست‌کاری‌شده"
+        with self.assertRaises(Exception):
+            self.core.preview_import(damaged)
+
+    def test_merge_never_overwrites_differing_row(self) -> None:
+        original = self.core.add_memory("نسخهٔ فعلی حافظه نمونه است.")
+        backup = self.core.export_data()
+        backup["tables"]["memories"][0]["text"] = "نسخهٔ متفاوت پشتیبان است."
+        backup.pop("checksum_sha256")
+        preview = self.core.preview_import(backup)
+        self.assertEqual(preview["tables"]["memories"]["differing"], 1)
+        self.core.merge_import(backup)
+        self.assertEqual(self.core.get_memory(original.memory["id"])["text"], "نسخهٔ فعلی حافظه نمونه است.")
+
+    def test_entity_split_restores_relation_direction(self) -> None:
+        first = self.core.add_entity("موجودیت جهت اول")
+        second = self.core.add_entity("موجودیت جهت دوم")
+        third = self.core.add_entity("موجودیت جهت سوم")
+        relation = self.core.add_relation(first["id"], "sample_link", third["id"])
+        self.core.merge_entities(first["id"], second["id"], confirmed=True)
+        merged_relation = self.core.conn.execute(
+            "SELECT * FROM relations WHERE id = ?", (relation["id"],)
+        ).fetchone()
+        self.assertEqual(merged_relation["from_entity_id"], second["id"])
+        self.core.split_entity(first["id"])
+        restored = self.core.conn.execute(
+            "SELECT * FROM relations WHERE id = ?", (relation["id"],)
+        ).fetchone()
+        self.assertEqual(restored["from_entity_id"], first["id"])
+        self.assertEqual(restored["to_entity_id"], third["id"])
+
 
     def test_cli_demo_and_search(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

@@ -124,6 +124,22 @@ def build_parser() -> argparse.ArgumentParser:
     import_json = subparsers.add_parser("import-json", help="وارد کردن خروجی JSON در پایگاه خالی")
     import_json.add_argument("path")
 
+    preview_import = subparsers.add_parser(
+        "preview-import", help="پیش‌نمایش تفاوت پشتیبان بدون تغییر حافظه"
+    )
+    preview_import.add_argument("path")
+
+    merge_import = subparsers.add_parser(
+        "merge-import", help="ادغام پشتیبان بدون بازنویسی حافظهٔ فعلی"
+    )
+    merge_import.add_argument("path")
+
+    explain = subparsers.add_parser("explain", help="توضیح منبع و دلیل ذخیرهٔ یک خاطره")
+    explain.add_argument("memory_id")
+
+    private = subparsers.add_parser("private-mode", help="روشن یا خاموش کردن حالت خصوصی بدون ذخیره")
+    private.add_argument("state", choices=["on", "off"])
+
     auto = subparsers.add_parser("auto-learning", help="روشن یا خاموش کردن یادگیری خودکار")
     auto.add_argument("state", choices=["on", "off"])
 
@@ -239,6 +255,20 @@ def main(argv: list[str] | None = None) -> int:
                 counts = core.import_json(args.path)
                 print("وارد کردن تمام شد.")
                 print(json.dumps(counts, ensure_ascii=False, indent=2))
+            elif args.command == "preview-import":
+                print(json.dumps(core.preview_import_json(args.path), ensure_ascii=False, indent=2))
+            elif args.command == "merge-import":
+                print(json.dumps(core.merge_import_json(args.path), ensure_ascii=False, indent=2))
+            elif args.command == "explain":
+                print(json.dumps(core.explain_memory(args.memory_id), ensure_ascii=False, indent=2))
+            elif args.command == "private-mode":
+                enabled = args.state == "on"
+                core.set_private_mode(enabled)
+                print(
+                    "حالت خصوصی روشن شد؛ خاطرهٔ تازه ذخیره نمی‌شود."
+                    if enabled
+                    else "حالت خصوصی خاموش شد."
+                )
             elif args.command == "auto-learning":
                 enabled = args.state == "on"
                 core.set_auto_learning(enabled)

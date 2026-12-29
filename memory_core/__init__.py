@@ -6,6 +6,7 @@ from .core import (
     MemoryCoreError,
     MemoryInput,
     MemoryResult,
+    PrivateModeError,
     SecretValueError,
 )
 from .normalize import normalize_text, normalized_tokens
@@ -16,6 +17,7 @@ __all__ = [
     "MemoryCoreError",
     "MemoryInput",
     "MemoryResult",
+    "PrivateModeError",
     "SecretValueError",
     "normalize_text",
     "normalized_tokens",
