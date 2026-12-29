@@ -71,7 +71,7 @@ fun sampleResponse(userText: String, privateMode: Boolean): String {
     val privacy = if (privateMode) {
         "حالت خصوصی روشنه و این پیام واسه حافظه ذخیره نمی‌شه."
     } else {
-        "مدل واقعی هنوز تنظیم نشده؛ نشانی سرویس و نام مدل رو توی تنظیمات مدل وارد کن."
+        "Cloudflare Workers AI هنوز وصل نیست؛ Account ID و توکن خودت رو توی کارت امن تنظیمات مدل وارد کن."
     }
     return "پیامت رسید: «${userText.trim()}». $privacy"
 }
@@ -161,14 +161,26 @@ private fun ProtectorApp() {
         executor.execute {
             val config = modelSettings.load()
             val memories = if (wasPrivate) emptyList() else database.relevantMemories(clean)
+            var providerNote = ""
             val answer = try {
                 if (config.isConfigured) {
-                    OpenAiCompatibleModelClient().chat(config, clean, memories)
+                    val modelAnswer = OpenAiCompatibleModelClient()
+                        .chatWithProvider(config, clean, memories)
+                    providerNote = "ارائه‌دهندهٔ مدل: ${modelAnswer.provider.persianName}؛ " +
+                        "مدل: ${modelAnswer.model}؛ نتیجه: موفق" +
+                        if (modelAnswer.usedFallback) " با ارائه‌دهندهٔ جایگزین." else "."
+                    modelAnswer.text
                 } else {
+                    providerNote = "ارائه‌دهندهٔ مدل: ${config.provider.persianName}؛ نتیجه: هنوز تنظیم نشده."
                     sampleResponse(clean, wasPrivate)
                 }
             } catch (error: Exception) {
+                providerNote = "ارائه‌دهندهٔ مدل: ${config.provider.persianName}؛ " +
+                    "مدل: ${config.effectiveModel}؛ نتیجه: خطا؛ ${error.message.orEmpty()}"
                 error.message ?: "اتصال به مدل کامل نشد."
+            }
+            if (!wasPrivate && providerNote.isNotBlank()) {
+                database.addMemory(providerNote, MemoryKind.CODE, "اتصال مدل", false)
             }
             val decision = database.recordExchange(clean, answer, wasPrivate)
             (context as? Activity)?.runOnUiThread {
@@ -831,15 +843,24 @@ private fun ModelSettingsScreen(
     onStatus: (String) -> Unit,
 ) {
     val initial = remember { settings.load() }
+    var provider by remember { mutableStateOf(initial.provider) }
+    var accountId by remember { mutableStateOf(initial.accountId) }
     var endpoint by remember { mutableStateOf(initial.endpoint) }
-    var model by remember { mutableStateOf(initial.model) }
+    var model by remember {
+        mutableStateOf(initial.model.ifBlank { ModelProviders.CLOUDFLARE_DEFAULT_MODEL })
+    }
     var apiKey by remember { mutableStateOf(initial.apiKey) }
+    var fallbackEndpoint by remember { mutableStateOf(initial.fallbackEndpoint) }
+    var fallbackModel by remember { mutableStateOf(initial.fallbackModel) }
+    var fallbackApiKey by remember { mutableStateOf(initial.fallbackApiKey) }
+    var geminiApiKey by remember { mutableStateOf(initial.geminiApiKey) }
+    var geminiModel by remember { mutableStateOf(initial.geminiModel) }
     var localStatus by remember {
         mutableStateOf(
-            if (initial.isConfigured) {
-                "مدل تنظیم شده؛ کلید، اگه وارد شده باشه، رمزنگاری‌شده روی گوشی نگه داشته می‌شه."
-            } else {
-                "نشانی سرویس سازگار با OpenAI یا Workers AI و نام مدل رو وارد کن."
+            when {
+                initial.isConfigured -> "مدل تنظیم شده؛ توکن فقط در حافظهٔ امن کوچک روی گوشی نگه داشته می‌شه."
+                provider == ModelProviderId.GOOGLE_GEMINI -> "Google AI Studio/Gemini با API key خودت فعال می‌شه."
+                else -> "Cloudflare Workers AI ارائه‌دهندهٔ اصلی رایگانه؛ Account ID و توکن خودت رو وارد کن."
             }
         )
     }
@@ -858,58 +879,166 @@ private fun ModelSettingsScreen(
                 contentDescription = localStatus
             },
         )
+        Text("ارائه‌دهنده‌های مدل")
+        ModelProviders.presets.forEach { preset ->
+            val selected = provider == preset.id
+            OutlinedButton(
+                onClick = {
+                    provider = preset.id
+                    if (preset.id == ModelProviderId.CLOUDFLARE && model.isBlank()) {
+                        model = preset.defaultModel
+                    }
+                    localStatus = preset.status
+                },
+                enabled = preset.usable,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics {
+                        contentDescription = "${preset.title}. ${preset.status}" +
+                            if (selected) " انتخاب شده." else ""
+                    },
+            ) {
+                Text((if (selected) "انتخاب شده: " else "") + preset.title)
+            }
+            Text(preset.status)
+        }
+        run {
+            Text(
+                "سهمیهٔ رایگان Cloudflare Workers AI روزانه ده هزار Neuron است؛ " +
+                    "اگه تموم بشه، اپ روشن می‌گه سهمیه تموم شده و اگه جایگزین تنظیم کرده باشی خودکار سراغ اون می‌ره."
+            )
+            OutlinedTextField(
+                value = accountId,
+                onValueChange = { accountId = it },
+                label = { Text("Account ID کلادفلر") },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "Account ID کلادفلر" },
+                singleLine = true,
+            )
+            Text("کارت امن توکن Cloudflare")
+            Text("توکن مستقیم در حافظهٔ امن کوچک ذخیره می‌شه؛ در چت، حافظهٔ معمولی، مدل یا گزارش نمی‌آد.")
+            OutlinedTextField(
+                value = apiKey,
+                onValueChange = { apiKey = it },
+                label = { Text("توکن Cloudflare Workers AI، محرمانه") },
+                visualTransformation = PasswordVisualTransformation(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .semantics { contentDescription = "کارت امن توکن Cloudflare Workers AI" },
+                singleLine = true,
+            )
+        }
+        Text("Google AI Studio/Gemini")
+        Text("API key فقط در حافظهٔ امن کوچک ذخیره می‌شه و نمایش داده نمی‌شه.")
         OutlinedTextField(
-            value = endpoint,
-            onValueChange = { endpoint = it },
-            label = { Text("نشانی سرویس مدل") },
-            placeholder = { Text("https://.../v1") },
-            modifier = Modifier
-                .fillMaxWidth()
-                .semantics { contentDescription = "نشانی سرویس مدل" },
+            value = geminiModel,
+            onValueChange = { geminiModel = it },
+            label = { Text("نام مدل Gemini") },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "نام مدل Gemini" },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = geminiApiKey,
+            onValueChange = { geminiApiKey = it },
+            label = { Text("API key گوگل AI Studio، محرمانه") },
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "کارت امن API key گوگل AI Studio" },
             singleLine = true,
         )
         OutlinedTextField(
             value = model,
             onValueChange = { model = it },
-            label = { Text("نام مدل") },
+            label = { Text("نام مدل Cloudflare") },
             modifier = Modifier
                 .fillMaxWidth()
-                .semantics { contentDescription = "نام مدل" },
+                .semantics { contentDescription = "نام مدل Cloudflare" },
+            singleLine = true,
+        )
+        Text("OpenAI سازگار واسه fallback")
+        Text("اگه ارائه‌دهندهٔ اصلی خطا بده یا سهمیه‌ش تموم بشه، fallback خودکار انجام می‌شه.")
+        OutlinedTextField(
+            value = fallbackEndpoint,
+            onValueChange = { fallbackEndpoint = it },
+            label = { Text("نشانی OpenAI سازگار") },
+            placeholder = { Text("https://.../v1") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "نشانی OpenAI سازگار" },
             singleLine = true,
         )
         OutlinedTextField(
-            value = apiKey,
-            onValueChange = { apiKey = it },
-            label = { Text("کلید مدل، اختیاری و محرمانه") },
+            value = fallbackModel,
+            onValueChange = { fallbackModel = it },
+            label = { Text("نام مدل OpenAI سازگار") },
+            modifier = Modifier
+                .fillMaxWidth()
+                .semantics { contentDescription = "نام مدل OpenAI سازگار" },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = fallbackApiKey,
+            onValueChange = { fallbackApiKey = it },
+            label = { Text("کلید OpenAI سازگار، اختیاری و محرمانه") },
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier
                 .fillMaxWidth()
-                .semantics { contentDescription = "کلید مدل، اختیاری و محرمانه" },
+                .semantics { contentDescription = "کلید OpenAI سازگار، اختیاری و محرمانه" },
             singleLine = true,
         )
-        Text("کلید داخل کد یا حافظه نوشته نمی‌شه؛ با Android Keystore رمزنگاری و فقط روی گوشی ذخیره می‌شه.")
         Button(
             onClick = {
                 try {
-                    OpenAiCompatibleModelClient.chatCompletionsUrl(endpoint)
-                    settings.save(ModelConfig(endpoint, model, apiKey))
-                    localStatus = "تنظیمات مدل ذخیره شد."
+                    val config = ModelConfig(
+                        endpoint = endpoint,
+                        model = model,
+                        apiKey = apiKey,
+                        provider = provider,
+                        accountId = accountId,
+                        fallbackEndpoint = fallbackEndpoint,
+                        fallbackModel = fallbackModel,
+                        fallbackApiKey = fallbackApiKey,
+                        geminiApiKey = geminiApiKey,
+                        geminiModel = geminiModel,
+                    )
+                    if (provider == ModelProviderId.CLOUDFLARE) {
+                        ModelProviders.cloudflareEndpoint(accountId)
+                        require(apiKey.isNotBlank()) {
+                            "توکن Cloudflare رو توی کارت امن وارد کن."
+                        }
+                    } else if (provider == ModelProviderId.GOOGLE_GEMINI) {
+                        require(geminiApiKey.isNotBlank()) {
+                            "API key گوگل AI Studio رو توی کارت امن وارد کن."
+                        }
+                    } else if (provider == ModelProviderId.CUSTOM) {
+                        OpenAiCompatibleModelClient.chatCompletionsUrl(fallbackEndpoint)
+                        require(fallbackModel.isNotBlank()) { "نام مدل OpenAI سازگار رو وارد کن." }
+                    }
+                    if (fallbackEndpoint.isNotBlank()) {
+                        OpenAiCompatibleModelClient.chatCompletionsUrl(fallbackEndpoint)
+                        require(fallbackModel.isNotBlank()) { "نام مدل جایگزین رو وارد کن." }
+                    }
+                    settings.save(config)
+                    localStatus = "تنظیمات مدل ذخیره شد؛ توکن در حافظهٔ امن کوچک ماند."
                     onStatus(localStatus)
                 } catch (error: Exception) {
                     localStatus = error.message ?: "تنظیمات مدل ذخیره نشد."
                 }
             },
+            
             modifier = Modifier.semantics { contentDescription = "ذخیرهٔ تنظیمات مدل" },
         ) { Text("ذخیرهٔ تنظیمات مدل") }
         OutlinedButton(
             onClick = {
                 settings.clearKey()
                 apiKey = ""
-                localStatus = "کلید ذخیره‌شده حذف شد."
+                geminiApiKey = ""
+                fallbackApiKey = ""
+                localStatus = "توکن و کلیدهای ذخیره‌شده حذف شدن."
                 onStatus(localStatus)
             },
-            modifier = Modifier.semantics { contentDescription = "حذف کلید مدل" },
-        ) { Text("حذف کلید مدل") }
+            modifier = Modifier.semantics { contentDescription = "حذف توکن و کلید مدل" },
+        ) { Text("حذف توکن و کلید مدل") }
         Button(
             onClick = onBack,
             modifier = Modifier.semantics { contentDescription = "برگشت به گفت‌وگو" },
