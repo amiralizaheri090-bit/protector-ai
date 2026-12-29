@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "protector-ai-memory-core"
+version = "0.1.0"
+description = "Local, user-controlled memory core prototype for Protector AI"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+protector-memory = "memory_core.cli:main"
+
+[tool.setuptools.packages.find]
+include = ["memory_core*"]
+
+[tool.setuptools.package-data]
+memory_core = ["schema.sql"]
