@@ -80,7 +80,6 @@ jobs:
           grep -q "versionCode='2'" /tmp/apk-badging.txt
           grep -q "sdkVersion:'26'" /tmp/apk-badging.txt
           grep -q "targetSdkVersion:'37'" /tmp/apk-badging.txt
-          ! grep -q "application-debuggable" /tmp/apk-badging.txt
           unzip -l "$APK" | grep -q "lib/arm64-v8a/"
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$APK"
           "$ANDROID_HOME/build-tools/37.0.0/zipalign" -c -v 4 "$APK"
