@@ -206,6 +206,12 @@ internal fun UnifiedSettingsScreen(
             }
 
             SettingsSection.CONNECTORS -> {
+                GitHubLayersSection(
+                    appSettings = appSettings,
+                    onSave = { next, message -> saveSettings(next, message) },
+                    onStatus = { status = it },
+                    executor = executor,
+                )
                 ConnectorsSettingsSection(
                     database = database,
                     privateMode = privateMode,
@@ -217,6 +223,12 @@ internal fun UnifiedSettingsScreen(
             }
 
             SettingsSection.EXTENSIONS -> {
+                GitHubLayersSection(
+                    appSettings = appSettings,
+                    onSave = { next, message -> saveSettings(next, message) },
+                    onStatus = { status = it },
+                    executor = executor,
+                )
                 val extensions = remember(refresh) { database.extensions() }
                 Text("افزونه و مهارت و MCP از کانکتور جدا هستند. کد دلخواه افزونه خودکار اجرا نمی‌شود و فراخوانی MCP تأیید می‌خواهد.")
                 Text("ثبت‌شده‌ها: ${extensions.size} مورد؛ فعال‌ها: ${extensions.count { it.enabled }} مورد.")
@@ -285,10 +297,11 @@ internal fun UnifiedSettingsScreen(
                 }
                 Text("صدای خواندن با صدای بلند")
                 Text(
-                    "فقط دو صدای اصلی هستن: دل‌آرا زن و فرید مرد؛ هر دو فارسی بومی‌ان و " +
-                        "انگلیسی داخل جمله رو هم با همون صدا می‌خونن. ساخت صدای تازه آنلاینه و " +
-                        "از Worker خودت می‌گذره؛ متن‌هایی که یک بار خونده شدن توی کش می‌مونن و " +
-                        "بعداً آفلاین هم پخش می‌شن."
+                    "چهار صدای اصلی هستن: دل‌آرا زن و فرید مرد از Worker خودت، و شهاب مرد " +
+                        "و مهتاب زن آیسادا از API رسمی آلفا. هر چهارتا فارسی و انگلیسی داخل " +
+                        "جمله رو با همون یک صدا می‌خونن. ساخت صدای تازه آنلاینه و ساخت شهاب " +
+                        "و مهتاب کندتره؛ متن‌هایی که یک بار خونده شدن توی کش می‌مونن و بعداً " +
+                        "آفلاین هم پخش می‌شن."
                 )
                 ProtectorVoice.entries.forEach { voice ->
                     val selected = appSettings.ttsVoice == voice
@@ -307,6 +320,7 @@ internal fun UnifiedSettingsScreen(
                         Text((if (selected) "انتخاب شده: " else "") + voice.selectionLabel)
                     }
                 }
+                AlphaApiKeyCard(onStatus = { status = it })
                 Text("سرعت خواندن با صدای بلند: ${appSettings.ttsRatePercent} درصد")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(75, 100, 125, 150).forEach { percent ->
@@ -806,6 +820,18 @@ internal fun NavigationMenuScreen(
                 if (updateInfo != null) "؛ نسخهٔ تازهٔ ${updateInfo.versionName} آماده است." else "."
         )
         Button(
+            onClick = onCheckUpdate,
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = "به‌روزرسانی" +
+                    if (updateInfo != null) "؛ نسخهٔ تازهٔ ${updateInfo.versionName} آماده است" else ""
+            },
+        ) {
+            Text(
+                if (updateInfo != null) "به‌روزرسانی؛ نسخهٔ تازهٔ ${updateInfo.versionName} آماده است"
+                else "به‌روزرسانی"
+            )
+        }
+        Button(
             onClick = onOpenChat,
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "گفت‌وگو" },
         ) { Text("گفت‌وگو") }
@@ -856,10 +882,6 @@ internal fun NavigationMenuScreen(
             },
         ) { Text("افزونه‌ها، مهارت‌ها و MCP") }
         Button(
-            onClick = onCheckUpdate,
-            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "بررسی به‌روزرسانی" },
-        ) { Text("بررسی به‌روزرسانی") }
-        Button(
             onClick = { onOpenSettingsSection(SettingsSection.ABOUT) },
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "دربارهٔ اپ" },
         ) { Text("دربارهٔ اپ") }
@@ -889,4 +911,189 @@ private fun LogSettingsSection(onStatus: (String) -> Unit) {
         onStatus("اشتراک‌گذاری لاگ کامل باز شد.")
     }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "اشتراک‌گذاری لاگ کامل" }) { Text("اشتراک‌گذاری لاگ کامل") }
     OutlinedButton(onClick = { appLog.clear(); logText = appLog.readAll(); onStatus("لاگ پاک شد.") }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "پاک کردن لاگ" }) { Text("پاک کردن لاگ") }
+}
+
+
+internal const val ALPHA_API_KEY_TITLE = "کلید API آلفا واسه صدای آیسادا"
+
+/** کارت امن کلید API آلفا؛ مقدار فقط در حافظهٔ امن کوچک می‌ماند و نمایش داده نمی‌شود. */
+@Composable
+internal fun AlphaApiKeyCard(onStatus: (String) -> Unit) {
+    val context = LocalContext.current
+    var key by remember { mutableStateOf("") }
+    var saved by remember {
+        mutableStateOf(SecureVaultDatabase(context).findByTitle(ALPHA_API_KEY_TITLE) != null)
+    }
+    Text("کارت امن کلید API آلفا واسه شهاب و مهتاب آیسادا")
+    Text(
+        if (saved) {
+            "کلید API آلفا ذخیره شده و مقدارش نمایش داده نمی‌شه. واسه عوض کردنش کلید تازه رو وارد کن."
+        } else {
+            "واسه شهاب و مهتاب، در api.appalpha.ir با حساب گوگل ثبت‌نام کن؛ کلید API " +
+                "همان لحظه ساخته می‌شه و اعتبار هدیه داره. کلید رو فقط اینجا وارد کن؛ " +
+                "مستقیم در حافظهٔ امن کوچک ذخیره می‌شه."
+        }
+    )
+    OutlinedTextField(
+        value = key,
+        onValueChange = { key = it },
+        label = { Text("کلید API آلفا، محرمانه") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "کارت امن کلید API آلفا واسه صدای آیسادا"
+        },
+    )
+    Button(
+        onClick = {
+            val clean = key.trim()
+            if (clean.isBlank()) {
+                onStatus("اول کلید API آلفا رو در کارت امن وارد کن.")
+            } else {
+                runCatching {
+                    val vault = SecureVaultDatabase(context)
+                    vault.findByTitle(ALPHA_API_KEY_TITLE)?.let { vault.delete(it.id, userApproved = true) }
+                    vault.add(ALPHA_API_KEY_TITLE, "کلید API", clean, service = "آلفا و آیسادا")
+                    check(vault.findByTitle(ALPHA_API_KEY_TITLE) != null) { "ذخیرهٔ کلید راستی‌آزمایی نشد." }
+                }.onSuccess {
+                    key = ""
+                    saved = true
+                    onStatus("کلید API آلفا در حافظهٔ امن کوچک ذخیره و راستی‌آزمایی شد؛ شهاب و مهتاب آماده‌ان.")
+                }.onFailure { error ->
+                    onStatus("ذخیرهٔ کلید API آلفا کامل نشد: ${error.message}")
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "ذخیرهٔ کلید API آلفا در حافظهٔ امن کوچک"
+        },
+    ) { Text("ذخیرهٔ کلید API آلفا") }
+}
+
+/**
+ * اتصال سه‌لایهٔ GitHub با ترتیب اجباری: افزونه، کانکتور، اتصال عمیق با توکن.
+ * هر لایه کلید فعال‌سازی و تست واقعی جدا دارد؛ قطع یکی بقیه را خراب نمی‌کند.
+ */
+@Composable
+internal fun GitHubLayersSection(
+    appSettings: AppSettingsState,
+    onSave: (AppSettingsState, String) -> Unit,
+    onStatus: (String) -> Unit,
+    executor: java.util.concurrent.ExecutorService,
+) {
+    val context = LocalContext.current
+    var token by remember { mutableStateOf("") }
+    var tokenSaved by remember {
+        mutableStateOf(SecureVaultDatabase(context).findByTitle(GITHUB_DEEP_TOKEN_TITLE) != null)
+    }
+    var repo by remember(appSettings.githubRepo) { mutableStateOf(appSettings.githubRepo) }
+
+    fun save(next: AppSettingsState, message: String) {
+        runCatching { GitHubLayerOrder.validate(next) }
+            .onSuccess { onSave(next, message) }
+            .onFailure { onStatus(it.message ?: "ترتیب اتصال GitHub درست نیست.") }
+    }
+
+    fun runTest(label: String, block: (GitHubLayersClient) -> GitHubLayerResult) {
+        onStatus("تست $label شروع شد.")
+        executor.execute {
+            val result = runCatching { block(GitHubLayersClient(context)) }
+            (context as? Activity)?.runOnUiThread {
+                result.onSuccess { onStatus(it.message) }
+                    .onFailure { onStatus("تست $label کامل نشد: ${it.message ?: "خطای نامشخص"}") }
+            }
+        }
+    }
+
+    Text("اتصال سه‌لایهٔ GitHub", style = MaterialTheme.typography.titleLarge)
+    Text(
+        "ترتیب اتصال اینه: اول افزونه با دسترسی سطحی خواندنی، بعد کانکتور با هویت حساب، " +
+            "بعد اتصال عمیق با توکن خودت واسه نوشتن و Workflow. قطع شدن یکی بقیه رو خراب نمی‌کنه. " +
+            "اگه GitHub اجازهٔ Workflow نداد، فایل Workflow از مرورگر گذاشته می‌شه."
+    )
+    OutlinedTextField(
+        value = repo,
+        onValueChange = { repo = it },
+        label = { Text("ریپوی GitHub، صاحب و ریپو") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "ریپوی GitHub" },
+    )
+    Button(
+        onClick = { save(appSettings.copy(githubRepo = repo.trim()), "ریپوی GitHub") },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "ذخیرهٔ ریپوی GitHub" },
+    ) { Text("ذخیرهٔ ریپوی GitHub") }
+
+    SettingsSwitch(
+        title = "لایهٔ یک، افزونهٔ GitHub",
+        description = "دسترسی سطحی خواندنی به ریپوی عمومی، بدون توکن.",
+        checked = appSettings.githubPluginEnabled,
+    ) { save(appSettings.copy(githubPluginEnabled = it), "افزونهٔ GitHub ${if (it) "فعال" else "غیرفعال"}") }
+    Button(
+        onClick = { runTest("افزونهٔ GitHub") { it.testPlugin(appSettings.githubRepo) } },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "تست واقعی افزونهٔ GitHub" },
+    ) { Text("تست واقعی افزونهٔ GitHub") }
+
+    SettingsSwitch(
+        title = "لایهٔ دو، کانکتور GitHub",
+        description = "هویت حساب با توکن حافظهٔ امن کوچک؛ اول افزونه باید فعال باشد.",
+        checked = appSettings.githubConnectorEnabled,
+    ) { save(appSettings.copy(githubConnectorEnabled = it), "کانکتور GitHub ${if (it) "فعال" else "غیرفعال"}") }
+    Button(
+        onClick = { runTest("کانکتور GitHub") { it.testConnector(userApproved = true) } },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "تست واقعی کانکتور GitHub" },
+    ) { Text("تست واقعی کانکتور GitHub") }
+
+    Text("کارت امن توکن عمیق GitHub")
+    Text(
+        if (tokenSaved) {
+            "توکن عمیق GitHub ذخیره شده و مقدارش نمایش داده نمی‌شه. واسه عوض کردنش توکن تازه رو وارد کن."
+        } else {
+            "توکن رو فقط اینجا وارد کن؛ مستقیم در حافظهٔ امن کوچک ذخیره می‌شه و در چت، مدل، گزارش یا گیت نمی‌آید. " +
+                "واسه اتصال عمیق، توکن باید به همین ریپو دسترسی خواندن و نوشتن و Workflow داشته باشد."
+        }
+    )
+    OutlinedTextField(
+        value = token,
+        onValueChange = { token = it },
+        label = { Text("توکن عمیق GitHub، محرمانه") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "کارت امن توکن عمیق GitHub"
+        },
+    )
+    Button(
+        onClick = {
+            val clean = token.trim()
+            if (clean.isBlank()) {
+                onStatus("اول توکن عمیق GitHub رو در کارت امن وارد کن.")
+            } else {
+                runCatching {
+                    val vault = SecureVaultDatabase(context)
+                    vault.findByTitle(GITHUB_DEEP_TOKEN_TITLE)?.let { vault.delete(it.id, userApproved = true) }
+                    vault.add(GITHUB_DEEP_TOKEN_TITLE, "توکن", clean, service = "GitHub")
+                    check(vault.findByTitle(GITHUB_DEEP_TOKEN_TITLE) != null) { "ذخیرهٔ توکن راستی‌آزمایی نشد." }
+                }.onSuccess {
+                    token = ""
+                    tokenSaved = true
+                    onStatus("توکن عمیق GitHub در حافظهٔ امن کوچک ذخیره و راستی‌آزمایی شد.")
+                }.onFailure { error ->
+                    onStatus("ذخیرهٔ توکن عمیق GitHub کامل نشد: ${error.message}")
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "ذخیرهٔ توکن عمیق GitHub در حافظهٔ امن کوچک"
+        },
+    ) { Text("ذخیرهٔ توکن عمیق GitHub") }
+
+    SettingsSwitch(
+        title = "لایهٔ سه، اتصال عمیق GitHub با توکن",
+        description = "دسترسی نوشتن و Workflow با اجازهٔ خودت؛ بعد از افزونه و کانکتور فعال می‌شود.",
+        checked = appSettings.githubDeepEnabled,
+    ) { save(appSettings.copy(githubDeepEnabled = it), "اتصال عمیق GitHub ${if (it) "فعال" else "غیرفعال"}") }
+    Button(
+        onClick = {
+            runTest("اتصال عمیق GitHub") { it.testDeep(appSettings.githubRepo, userApproved = true) }
+        },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "تست واقعی اتصال عمیق GitHub" },
+    ) { Text("تست واقعی اتصال عمیق GitHub") }
 }

@@ -199,7 +199,16 @@ private fun ProtectorApp() {
             ratePercent = appSettings.ttsRatePercent,
             pitchPercent = appSettings.ttsPitchPercent,
             workerEndpoint = modelSettings.load().workerEndpoint,
-            secretProvider = { modelSettings.credentialFor(ModelProviderId.PROTECTOR_WORKER) },
+            secretProvider = {
+                if (voice.usesAlphaApi) {
+                    val vault = SecureVaultDatabase(context)
+                    vault.findByTitle(ALPHA_API_KEY_TITLE)?.let {
+                        vault.useInternally(it.id, "سنتز صدای آیسادا از API آلفا", userApproved = true)
+                    }.orEmpty()
+                } else {
+                    modelSettings.credentialFor(ModelProviderId.PROTECTOR_WORKER)
+                }
+            },
             onStatus = { message ->
                 (context as? Activity)?.runOnUiThread { status = message }
             },
@@ -437,9 +446,38 @@ private fun ProtectorApp() {
             onDismissRequest = { showUpdateDialog = false },
             title = { Text("به‌روزرسانی Protector AI") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
                     Text("نسخهٔ تازهٔ ${info.versionName} آماده است. می‌خوای دانلود و نصبش کنی؟")
+                    if (info.simpleExplanation.isNotBlank()) {
+                        Text("توضیح ساده: ${info.simpleExplanation}")
+                    }
                     if (info.notes.isNotBlank()) Text(info.notes)
+                    if (info.added.isNotEmpty()) {
+                        Text("تغییرات اضافه‌شده:")
+                        info.added.forEach { Text("• $it") }
+                    }
+                    if (info.fixed.isNotEmpty()) {
+                        Text("مشکلات حل‌شده:")
+                        info.fixed.forEach { Text("• $it") }
+                    }
+                    if (info.remaining.isNotEmpty()) {
+                        Text("تغییرات باقی‌مانده:")
+                        info.remaining.forEach { Text("• $it") }
+                    }
+                    if (info.unchanged.isNotEmpty()) {
+                        Text("تغییراتی که سر جایشان مانده‌اند:")
+                        info.unchanged.forEach { Text("• $it") }
+                    }
+                    if (info.limitations.isNotEmpty()) {
+                        Text("محدودیت‌های صادقانه:")
+                        info.limitations.forEach { Text("• $it") }
+                    }
+                    if (info.technicalExplanation.isNotBlank()) {
+                        Text("توضیح تخصصی: ${info.technicalExplanation}")
+                    }
                     Text("نصب فقط با تأیید تو و اجازهٔ اندروید انجام می‌شود؛ اپ بی‌اجازه نصب نمی‌کند.")
                 }
             },

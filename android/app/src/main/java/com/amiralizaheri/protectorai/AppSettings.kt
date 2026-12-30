@@ -34,6 +34,10 @@ data class AppSettingsState(
     val ttsRatePercent: Int = 100,
     val ttsPitchPercent: Int = 100,
     val ttsVoice: ProtectorVoice = ProtectorVoice.DILARA,
+    val githubPluginEnabled: Boolean = false,
+    val githubConnectorEnabled: Boolean = false,
+    val githubDeepEnabled: Boolean = false,
+    val githubRepo: String = "amiralizaheri090-bit/protector-ai",
 ) {
     fun validated(): AppSettingsState {
         require(fontScalePercent in 80..180) { "اندازهٔ نوشته باید بین هشتاد تا صد و هشتاد درصد باشد." }
@@ -83,6 +87,10 @@ class AppSettingsStore(context: Context) {
         ttsRatePercent = prefs.getInt("tts_rate_percent", 100),
         ttsPitchPercent = prefs.getInt("tts_pitch_percent", 100),
         ttsVoice = enumValue(prefs.getString("tts_voice", null), ProtectorVoice.DILARA),
+        githubPluginEnabled = prefs.getBoolean("github_plugin_enabled", false),
+        githubConnectorEnabled = prefs.getBoolean("github_connector_enabled", false),
+        githubDeepEnabled = prefs.getBoolean("github_deep_enabled", false),
+        githubRepo = prefs.getString("github_repo", "amiralizaheri090-bit/protector-ai").orEmpty(),
     )
 
     fun save(state: AppSettingsState): AppSettingsState {
@@ -106,6 +114,10 @@ class AppSettingsStore(context: Context) {
             .putInt("tts_rate_percent", clean.ttsRatePercent)
             .putInt("tts_pitch_percent", clean.ttsPitchPercent)
             .putString("tts_voice", clean.ttsVoice.name)
+            .putBoolean("github_plugin_enabled", clean.githubPluginEnabled)
+            .putBoolean("github_connector_enabled", clean.githubConnectorEnabled)
+            .putBoolean("github_deep_enabled", clean.githubDeepEnabled)
+            .putString("github_repo", clean.githubRepo)
             .commit()
         check(committed) { "ذخیرهٔ تنظیمات روی گوشی کامل نشد؛ چیزی ذخیره‌شده اعلام نمی‌شود." }
         val reloaded = load()
@@ -125,6 +137,13 @@ data class UpdateInfo(
     val apkUrl: String,
     val notes: String = "",
     val sha256: String = "",
+    val added: List<String> = emptyList(),
+    val remaining: List<String> = emptyList(),
+    val unchanged: List<String> = emptyList(),
+    val fixed: List<String> = emptyList(),
+    val limitations: List<String> = emptyList(),
+    val simpleExplanation: String = "",
+    val technicalExplanation: String = "",
 ) {
     fun isNewerThan(currentVersionCode: Long): Boolean = versionCode > currentVersionCode
 }
@@ -190,10 +209,30 @@ object UpdateChecker {
         require(sha256.isBlank() || sha256.matches(Regex("[0-9a-f]{64}"))) {
             "کد بررسی APK در فایل به‌روزرسانی درست نیست."
         }
-        require(MemoryPolicy.sensitivity(apkUrl + " " + notes) != MemorySensitivity.SECRET) {
+        fun listField(name: String): List<String> {
+            val array = root.optJSONArray(name) ?: return emptyList()
+            return (0 until array.length()).mapNotNull {
+                array.optString(it).trim().take(1000).takeIf { item -> item.isNotBlank() }
+            }.take(30)
+        }
+        val added = listField("added")
+        val remaining = listField("remaining")
+        val unchanged = listField("unchanged")
+        val fixed = listField("fixed")
+        val limitations = listField("limitations")
+        val simpleExplanation = root.optString("simpleExplanation").trim().take(2000)
+        val technicalExplanation = root.optString("technicalExplanation").trim().take(2000)
+        val allText = listOf(apkUrl, notes, simpleExplanation, technicalExplanation)
+            .plus(added).plus(remaining).plus(unchanged).plus(fixed).plus(limitations)
+            .joinToString(" ")
+        require(MemoryPolicy.sensitivity(allText) != MemorySensitivity.SECRET) {
             "فایل به‌روزرسانی نباید راز یا توکن داشته باشد."
         }
-        return UpdateInfo(versionCode, versionName, apkUrl, notes, sha256)
+        return UpdateInfo(
+            versionCode, versionName, apkUrl, notes, sha256,
+            added, remaining, unchanged, fixed, limitations,
+            simpleExplanation, technicalExplanation,
+        )
     }
 
     fun check(
