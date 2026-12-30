@@ -31,6 +31,27 @@ data class AgentRunRecord(val id: String, val mode: String, val goal: String, va
 data class ToolCardRecord(val id: String, val runId: String, val tool: String, val title: String, val detail: String, val status: String, val createdAt: Long)
 data class QueueRecord(val id: String, val title: String, val payload: String, val status: String, val attempts: Int, val createdAt: Long, val updatedAt: Long)
 data class ExtensionRecord(val id: String, val type: String, val name: String, val description: String, val endpoint: String, val manifest: String, val enabled: Boolean, val createdAt: Long)
+data class ConnectorRecord(
+    val id: String,
+    val name: String,
+    val service: String,
+    val endpoint: String,
+    val authReference: String,
+    val permissions: String,
+    val enabled: Boolean,
+    val lastTestResult: String,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+data class MemoryImportResult(
+    val importedActive: Int,
+    val importedProposals: Int,
+    val duplicates: Int,
+    val rejectedSecrets: Int,
+    val verifiedIds: List<String>,
+) {
+    val importedTotal: Int get() = importedActive + importedProposals
+}
 data class ResearchSourceRecord(val id: String, val runId: String, val title: String, val url: String, val snippet: String, val claimCheck: String, val createdAt: Long)
 data class ChangeRecord(val id: String, val path: String, val beforeText: String?, val afterText: String?, val diff: String, val status: String, val createdAt: Long)
 
@@ -102,7 +123,7 @@ object MemoryPolicy {
     }
 }
 
-class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector-ai.db", null, 2) {
+class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector-ai.db", null, 3) {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.setForeignKeyConstraintsEnabled(true)
@@ -148,11 +169,21 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
         db.execSQL("CREATE TABLE IF NOT EXISTS approvals(id TEXT PRIMARY KEY, action TEXT NOT NULL, detail TEXT NOT NULL, decision TEXT NOT NULL, created_at INTEGER NOT NULL)")
         db.execSQL("CREATE INDEX IF NOT EXISTS tool_cards_run_idx ON tool_cards(run_id, created_at)")
         db.execSQL("CREATE INDEX IF NOT EXISTS work_queue_status_idx ON work_queue(status, created_at)")
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS connectors(
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, service TEXT NOT NULL,
+                endpoint TEXT NOT NULL, auth_reference TEXT NOT NULL DEFAULT '',
+                permissions TEXT NOT NULL DEFAULT '', enabled INTEGER NOT NULL DEFAULT 0,
+                last_test_result TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL)"""
+        )
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             addMemoryShapeColumns(db)
+        }
+        if (oldVersion < 3) {
             createAgentSchema(db)
         }
     }
@@ -272,9 +303,16 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
                     .any { normalizedQuery.contains(it) }
                 record to (words.count { normalized.contains(it) } + if (triggerHit) 10 else 0)
             }
-            .filter { it.second > 0 }
-            .sortedWith(compareByDescending<Pair<MemoryRecord, Int>> { it.second }.thenByDescending { it.first.createdAt })
-            .take(limit)
+            .filter { (record, score) ->
+                score > 0 || record.kind == MemoryKind.CODE || record.kind == MemoryKind.PREFERENCE
+            }
+            .sortedWith(
+                compareByDescending<Pair<MemoryRecord, Int>> {
+                    // قانون‌های کد و ترجیح‌های پایدار حافظهٔ واقعی مدل‌اند و همیشه جلوتر می‌آیند.
+                    (if (it.first.kind == MemoryKind.CODE || it.first.kind == MemoryKind.PREFERENCE) 1000 else 0) + it.second
+                }.thenByDescending { it.first.createdAt }
+            )
+            .take(limit.coerceAtLeast(1))
             .map { it.first }
     }
 
@@ -487,6 +525,159 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
     fun markChangeUndone(id: String) {
         writableDatabase.update("change_records", ContentValues().apply { put("status", "برگردانده شد") }, "id=?", arrayOf(id))
     }
+
+
+    /**
+     * Import واقعی حافظهٔ اصلی/بلندمدت یا حافظهٔ کد. هر مورد جدا بررسی می‌شود؛
+     * راز وارد حافظهٔ معمولی نمی‌شود، مورد حساس پیشنهاد می‌شود و پس از تراکنش
+     * شناسه‌های واردشده از خود SQLite دوباره خوانده و راستی‌آزمایی می‌شوند.
+     */
+    fun importMemories(
+        entries: List<String>,
+        kind: MemoryKind,
+        source: String,
+        privateMode: Boolean = false,
+    ): MemoryImportResult {
+        require(!privateMode) { "در حالت خصوصی Import Memory انجام نمی‌شود." }
+        require(kind == MemoryKind.CODE || kind == MemoryKind.FACT || kind == MemoryKind.PREFERENCE || kind == MemoryKind.PROJECT) {
+            "مقصد Import Memory معتبر نیست."
+        }
+        require(entries.size <= 5000) { "فایل Import Memory بیش از پنج هزار مورد دارد." }
+        require(MemoryPolicy.sensitivity(source) != MemorySensitivity.SECRET) { "منبع Import نباید راز داشته باشد." }
+        var active = 0
+        var proposals = 0
+        var duplicates = 0
+        var rejectedSecrets = 0
+        val verifiedIds = mutableListOf<String>()
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            entries.forEach { raw ->
+                val text = raw.trim()
+                if (text.length < 2) return@forEach
+                require(text.length <= 20000) { "یک مورد Import Memory بیش از حد بزرگ است." }
+                val sensitivity = MemoryPolicy.sensitivity(text)
+                if (sensitivity == MemorySensitivity.SECRET) {
+                    rejectedSecrets++
+                    return@forEach
+                }
+                val normalized = MemoryPolicy.normalize(text)
+                val existingId = db.rawQuery(
+                    "SELECT id FROM memories WHERE normalized=? LIMIT 1", arrayOf(normalized)
+                ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+                if (existingId != null) {
+                    duplicates++
+                    verifiedIds += existingId
+                    return@forEach
+                }
+                val status = if (sensitivity == MemorySensitivity.SENSITIVE) {
+                    MemoryStatus.PROPOSAL
+                } else MemoryStatus.ACTIVE
+                val id = UUID.randomUUID().toString()
+                val reason = when {
+                    status == MemoryStatus.PROPOSAL -> "از Import Memory آمده و حساسه؛ پیش از فعال شدن تأیید می‌خواد."
+                    kind == MemoryKind.CODE -> "قانون یا نکتهٔ کد از Import حافظهٔ کد آمده و در حافظهٔ مدل استفاده می‌شود."
+                    else -> "از Import حافظهٔ اصلی یا بلندمدت آمده و در حافظهٔ مدل استفاده می‌شود."
+                }
+                db.insertOrThrow("memories", null, ContentValues().apply {
+                    put("id", id); put("text", text); put("normalized", normalized)
+                    put("kind", kind.name); put("status", status.name)
+                    put("sensitivity", sensitivity.name); put("reason", reason)
+                    put("created_at", System.currentTimeMillis()); put("source", source.take(200))
+                    put("trigger_words", ""); put("trigger_only", 0)
+                })
+                if (status == MemoryStatus.ACTIVE) active++ else proposals++
+                verifiedIds += id
+            }
+            // راستی‌آزمایی داخل همان تراکنش، پیش از اعلام موفقیت.
+            verifiedIds.forEach { id ->
+                val found = db.rawQuery("SELECT COUNT(*) FROM memories WHERE id=?", arrayOf(id))
+                    .use { cursor -> cursor.moveToFirst() && cursor.getInt(0) == 1 }
+                check(found) { "Import Memory پس از نوشتن در SQLite پیدا نشد؛ موفقیت اعلام نمی‌شود." }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return MemoryImportResult(active, proposals, duplicates, rejectedSecrets, verifiedIds)
+    }
+
+    fun saveConnector(
+        name: String,
+        service: String,
+        endpoint: String,
+        authReference: String,
+        permissions: String,
+        privateMode: Boolean = false,
+    ): ConnectorRecord {
+        require(!privateMode) { "در حالت خصوصی کانکتور ذخیره نمی‌شود." }
+        val cleanName = name.trim()
+        val cleanService = service.trim()
+        val cleanEndpoint = endpoint.trim()
+        val cleanAuthReference = authReference.trim()
+        val cleanPermissions = permissions.trim()
+        require(cleanName.isNotBlank() && cleanService.isNotBlank()) { "نام و سرویس کانکتور را بنویس." }
+        require(cleanName.length <= 200 && cleanService.length <= 200 && cleanAuthReference.length <= 200 && cleanPermissions.length <= 2000) {
+            "مشخصات کانکتور بیش از حد بلند است."
+        }
+        require(
+            listOf(cleanName, cleanService, cleanEndpoint, cleanAuthReference, cleanPermissions)
+                .none { MemoryPolicy.sensitivity(it) == MemorySensitivity.SECRET }
+        ) { "کانکتور نباید مقدار راز داشته باشد؛ فقط عنوان مرجع حافظهٔ امن کوچک را بنویس." }
+        SafeUrl.validateHttps(cleanEndpoint, allowQuery = false, resolveDns = false)
+        val now = System.currentTimeMillis()
+        val record = ConnectorRecord(
+            UUID.randomUUID().toString(), cleanName, cleanService, cleanEndpoint,
+            cleanAuthReference, cleanPermissions, false, "هنوز تست نشده است.", now, now,
+        )
+        writableDatabase.insertOrThrow("connectors", null, ContentValues().apply {
+            put("id", record.id); put("name", record.name); put("service", record.service)
+            put("endpoint", record.endpoint); put("auth_reference", record.authReference)
+            put("permissions", record.permissions); put("enabled", 0)
+            put("last_test_result", record.lastTestResult)
+            put("created_at", record.createdAt); put("updated_at", record.updatedAt)
+        })
+        val reloaded = connectors().firstOrNull { it.id == record.id }
+        check(reloaded == record) { "کانکتور پس از ذخیره دوباره خوانده نشد؛ موفقیت اعلام نمی‌شود." }
+        return reloaded
+    }
+
+    fun connectors(): List<ConnectorRecord> = readableDatabase.query(
+        "connectors",
+        arrayOf("id", "name", "service", "endpoint", "auth_reference", "permissions", "enabled", "last_test_result", "created_at", "updated_at"),
+        null, null, null, null, "created_at DESC",
+    ).use { c ->
+        buildList {
+            while (c.moveToNext()) {
+                add(
+                    ConnectorRecord(
+                        c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+                        c.getString(4).orEmpty(), c.getString(5).orEmpty(), c.getInt(6) == 1,
+                        c.getString(7).orEmpty(), c.getLong(8), c.getLong(9),
+                    )
+                )
+            }
+        }
+    }
+
+    fun setConnectorEnabled(id: String, enabled: Boolean): Boolean {
+        val changed = writableDatabase.update("connectors", ContentValues().apply {
+            put("enabled", if (enabled) 1 else 0); put("updated_at", System.currentTimeMillis())
+        }, "id=?", arrayOf(id)) == 1
+        return changed && connectors().firstOrNull { it.id == id }?.enabled == enabled
+    }
+
+    fun updateConnectorTestResult(id: String, result: String): Boolean {
+        val clean = SecretRedactor.redact(result).take(1000)
+        val changed = writableDatabase.update("connectors", ContentValues().apply {
+            put("last_test_result", clean); put("updated_at", System.currentTimeMillis())
+        }, "id=?", arrayOf(id)) == 1
+        return changed && connectors().firstOrNull { it.id == id }?.lastTestResult == clean
+    }
+
+    fun deleteConnector(id: String): Boolean =
+        writableDatabase.delete("connectors", "id=?", arrayOf(id)) == 1 &&
+            connectors().none { it.id == id }
 
     fun recordApproval(action: String, detail: String, decision: String) {
         writableDatabase.insertOrThrow("approvals", null, ContentValues().apply {

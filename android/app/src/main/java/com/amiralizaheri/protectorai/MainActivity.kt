@@ -6,6 +6,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.WindowManager
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -34,27 +36,34 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import java.util.concurrent.Executors
+import kotlinx.coroutines.delay
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 
 /** Control order requested for the screen after an assistant response. */
@@ -81,12 +90,8 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContent {
-            MaterialTheme {
-                CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                    Surface(modifier = Modifier.fillMaxSize()) {
-                        ProtectorApp()
-                    }
-                }
+            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                ProtectorApp()
             }
         }
     }
@@ -98,7 +103,14 @@ private fun ProtectorApp() {
     var draft by remember { mutableStateOf("") }
     var response by remember { mutableStateOf<String?>(null) }
     var status by remember { mutableStateOf("صفحهٔ گفت‌وگو خالی و ساده است.") }
-    var privateMode by remember { mutableStateOf(false) }
+    val appSettingsStore = remember { AppSettingsStore(context) }
+    var appSettings by remember { mutableStateOf(appSettingsStore.load()) }
+    var privateMode by remember { mutableStateOf(appSettings.privateModeByDefault) }
+    var showSettings by remember { mutableStateOf(false) }
+    var showNavigation by remember { mutableStateOf(false) }
+    var settingsInitialSection by remember { mutableStateOf(SettingsSection.APPEARANCE) }
+    var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
     var showMemory by remember { mutableStateOf(false) }
     var showModelSettings by remember { mutableStateOf(false) }
     var showAgent by remember { mutableStateOf(false) }
@@ -131,6 +143,8 @@ private fun ProtectorApp() {
     }
 
     fun speak(text: String) {
+        tts?.setSpeechRate(appSettings.ttsRatePercent / 100f)
+        tts?.setPitch(appSettings.ttsPitchPercent / 100f)
         val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "protector-response")
         status = if (result == TextToSpeech.SUCCESS) {
             "خواندن پاسخ با صدای بلند شروع شد."
@@ -158,10 +172,10 @@ private fun ProtectorApp() {
         draft = ""
         sending = true
         status = "درخواست به مدل فرستاده شد؛ منتظر پاسخم."
-        val wasPrivate = privateMode
+        val wasPrivate = privateMode || !appSettings.automaticMemory
         executor.execute {
             val config = modelSettings.load()
-            val memories = if (wasPrivate) emptyList() else database.relevantMemories(clean)
+            val memories = if (privateMode) emptyList() else database.relevantMemories(clean, limit = 12)
             var providerNote = ""
             val answer = try {
                 if (config.isConfigured) {
@@ -267,6 +281,109 @@ private fun ProtectorApp() {
         }
     }
 
+
+    fun checkForUpdate(force: Boolean = false) {
+        val currentSettings = appSettingsStore.load()
+        appSettings = currentSettings
+        if (!UpdateChecker.shouldCheck(currentSettings, System.currentTimeMillis(), force)) {
+            if (force) status = "منبع به‌روزرسانی خالی است؛ اول در تنظیمات، بخش به‌روزرسانی، نشانی HTTPS را ذخیره کن."
+            return
+        }
+        val currentVersionCode = runCatching {
+            context.packageManager.getPackageInfo(context.packageName, 0).compatLongVersionCode()
+        }.getOrDefault(0L)
+        if (force) status = "بررسی به‌روزرسانی شروع شد."
+        executor.execute {
+            val now = System.currentTimeMillis()
+            val result = runCatching {
+                UpdateChecker.check(currentSettings.updateManifestUrl, currentVersionCode)
+            }
+            (context as? Activity)?.runOnUiThread {
+                val found = result.getOrNull()
+                val message = when {
+                    result.isFailure -> "بررسی به‌روزرسانی کامل نشد: ${result.exceptionOrNull()?.message ?: "خطای نامشخص"}"
+                    found != null -> "نسخهٔ تازهٔ ${found.versionName} آماده است."
+                    else -> "نسخهٔ تازه‌ای نیست؛ همین نسخه به‌روز است."
+                }
+                val next = currentSettings.copy(
+                    lastUpdateCheckAt = now,
+                    lastUpdateResult = message,
+                )
+                runCatching { appSettingsStore.save(next) }
+                    .onSuccess { appSettings = it }
+                    .onFailure { error ->
+                        status = "نتیجهٔ بررسی به‌روزرسانی ذخیره و راستی‌آزمایی نشد: ${error.message ?: "خطای نامشخص"}"
+                    }
+                if (found != null) {
+                    updateInfo = found
+                    if (force || found.versionCode != appSettings.dismissedUpdateVersionCode) {
+                        showUpdateDialog = true
+                    }
+                } else if (result.isSuccess) {
+                    updateInfo = null
+                }
+                if (force || found != null) status = message
+            }
+        }
+    }
+
+    LaunchedEffect(appSettings.autoUpdateCheck, appSettings.updateManifestUrl, appSettings.updateCheckIntervalHours) {
+        // هنگام اجرای اپ بررسی می‌شود و تا وقتی اپ باز است، سررسید بعدی هم زیر نظر می‌ماند.
+        while (true) {
+            checkForUpdate(force = false)
+            delay(60_000L)
+        }
+    }
+
+    if (showUpdateDialog && updateInfo != null) {
+        val info = updateInfo!!
+        AlertDialog(
+            onDismissRequest = { showUpdateDialog = false },
+            title = { Text("به‌روزرسانی Protector AI") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("نسخهٔ تازهٔ ${info.versionName} آماده است. می‌خوای دانلود و نصبش کنی؟")
+                    if (info.notes.isNotBlank()) Text(info.notes)
+                    Text("نصب فقط با تأیید تو و اجازهٔ اندروید انجام می‌شود؛ اپ بی‌اجازه نصب نمی‌کند.")
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUpdateDialog = false
+                        try {
+                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)))
+                            status = "نشانی دانلود نسخهٔ تازه باز شد؛ نصب با تأیید تو و صفحهٔ نصب اندروید است."
+                        } catch (error: Exception) {
+                            status = error.message ?: "باز کردن نشانی به‌روزرسانی کامل نشد."
+                        }
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = "دانلود و نصب نسخهٔ تازهٔ ${info.versionName}"
+                    },
+                ) { Text("دانلود و نصب") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedButton(
+                        onClick = {
+                            val next = appSettings.copy(dismissedUpdateVersionCode = info.versionCode)
+                            runCatching { appSettingsStore.save(next) }
+                                .onSuccess { appSettings = it }
+                            showUpdateDialog = false
+                            status = "درخواست به‌روزرسانی این نسخه بعداً دوباره نشان داده نمی‌شود؛ در تنظیمات می‌توانی دستی بررسی کنی."
+                        },
+                        modifier = Modifier.semantics { contentDescription = "بعداً، نشان ندادن این نسخه" },
+                    ) { Text("بعداً") }
+                    OutlinedButton(
+                        onClick = { showUpdateDialog = false },
+                        modifier = Modifier.semantics { contentDescription = "بستن درخواست به‌روزرسانی" },
+                    ) { Text("بستن") }
+                }
+            },
+        )
+    }
+
     secureCardText?.let { triggerText ->
         SecureEntryCard(
             suggestedType = SecretIntent.suggestedType(triggerText),
@@ -284,36 +401,126 @@ private fun ProtectorApp() {
     }
 
     if (showAgent) {
-        AgentScreen(database, privateMode, agentMode) { showAgent = false }
+        ProtectorTheme(appSettings) {
+            AgentScreen(database, privateMode, agentMode) { showAgent = false }
+        }
         return
     }
     if (showResearch) {
-        ResearchScreen(database, privateMode) { showResearch = false }
+        ProtectorTheme(appSettings) {
+            ResearchScreen(database, privateMode) { showResearch = false }
+        }
         return
     }
     if (showExtensions) {
-        ExtensionsScreen(database, privateMode) { showExtensions = false }
+        ProtectorTheme(appSettings) {
+            ExtensionsScreen(database, privateMode) { showExtensions = false }
+        }
         return
     }
     if (showQueue) {
-        QueueScreen(database, privateMode) { showQueue = false }
+        ProtectorTheme(appSettings) {
+            QueueScreen(database, privateMode) { showQueue = false }
+        }
         return
     }
     if (showVault) {
-        SecureVaultScreen { showVault = false }
+        ProtectorTheme(appSettings) {
+            SecureVaultScreen { showVault = false }
+        }
+        return
+    }
+
+
+    if (showNavigation) {
+        ProtectorTheme(appSettings) {
+            NavigationMenuScreen(
+                updateInfo = updateInfo,
+                onBack = { showNavigation = false },
+                onOpenChat = { showNavigation = false },
+                onOpenSettingsSection = { section ->
+                    settingsInitialSection = section
+                    showNavigation = false
+                    showSettings = true
+                },
+                onOpenModel = {
+                    showNavigation = false
+                    showSettings = true
+                    showModelSettings = true
+                },
+                onOpenMemory = {
+                    showNavigation = false
+                    showSettings = true
+                    showMemory = true
+                },
+                onOpenExtensions = {
+                    showNavigation = false
+                    showSettings = true
+                    showExtensions = true
+                },
+                onOpenVault = {
+                    showNavigation = false
+                    showSettings = true
+                    showVault = true
+                },
+                onOpenAgent = { mode ->
+                    agentMode = mode
+                    showNavigation = false
+                    showAgent = true
+                },
+                onOpenResearch = {
+                    showNavigation = false
+                    showResearch = true
+                },
+                onOpenQueue = {
+                    showNavigation = false
+                    showQueue = true
+                },
+                onCheckUpdate = {
+                    showNavigation = false
+                    settingsInitialSection = SettingsSection.UPDATE
+                    showSettings = true
+                    checkForUpdate(force = true)
+                },
+            )
+        }
+        return
+    }
+
+    if (showSettings && !showModelSettings && !showMemory && !showExtensions && !showVault) {
+        ProtectorTheme(appSettings) {
+            UnifiedSettingsScreen(
+                database = database,
+                appSettingsStore = appSettingsStore,
+                appSettings = appSettings,
+                onSettingsChanged = { appSettings = it },
+                privateMode = privateMode,
+                updateInfo = updateInfo,
+                onCheckUpdateNow = { checkForUpdate(force = true) },
+                onOpenModel = { showModelSettings = true },
+                onOpenMemory = { showMemory = true },
+                onOpenExtensions = { showExtensions = true },
+                onOpenVault = { showVault = true },
+                onBack = { showSettings = false },
+                initialSection = settingsInitialSection,
+            )
+        }
         return
     }
 
     if (showModelSettings) {
-        ModelSettingsScreen(
-            settings = modelSettings,
-            onBack = { showModelSettings = false },
-            onStatus = { status = it },
-        )
+        ProtectorTheme(appSettings) {
+            ModelSettingsScreen(
+                settings = modelSettings,
+                onBack = { showModelSettings = false },
+                onStatus = { status = it },
+            )
+        }
         return
     }
 
     if (showMemory) {
+        ProtectorTheme(appSettings) {
         MemoryScreen(
             database = database,
             privateMode = privateMode,
@@ -327,16 +534,22 @@ private fun ProtectorApp() {
             },
             onBack = { showMemory = false },
         )
+        }
         return
     }
 
+    ProtectorTheme(appSettings) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+            .padding(if (appSettings.compactLayout) 8.dp else 16.dp),
+        verticalArrangement = Arrangement.spacedBy(if (appSettings.compactLayout) 6.dp else 12.dp),
     ) {
+        Button(
+            onClick = { showNavigation = true },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "باز کردن منوی ناوبری" },
+        ) { Text("منوی ناوبری") }
         Text(
             text = status,
             modifier = Modifier.semantics {
@@ -392,10 +605,10 @@ private fun ProtectorApp() {
                             },
                         )
                         DropdownMenuItem(
-                            text = { Text("تنظیمات مدل") },
+                            text = { Text("تنظیمات") },
                             onClick = {
                                 showMore = false
-                                showModelSettings = true
+                                showSettings = true
                             },
                         )
                         DropdownMenuItem(
@@ -505,9 +718,9 @@ private fun ProtectorApp() {
                 modifier = Modifier.semantics { contentDescription = "حافظه" },
             ) { Text("حافظه") }
             OutlinedButton(
-                onClick = { showModelSettings = true },
-                modifier = Modifier.semantics { contentDescription = "تنظیمات مدل" },
-            ) { Text("تنظیمات مدل") }
+                onClick = { showSettings = true },
+                modifier = Modifier.semantics { contentDescription = "تنظیمات" },
+            ) { Text("تنظیمات") }
         }
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -542,6 +755,54 @@ private fun ProtectorApp() {
                 onClick = { showVault = true },
                 modifier = Modifier.semantics { contentDescription = "حافظهٔ امن کوچک" },
             ) { Text("حافظهٔ امن کوچک") }
+        }
+    }
+    }
+}
+
+@Composable
+private fun ProtectorTheme(settings: AppSettingsState, content: @Composable () -> Unit) {
+    val systemDark = isSystemInDarkTheme()
+    val dark = when (settings.themeMode) {
+        ThemeMode.SYSTEM -> systemDark
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+    val accent = when (settings.accentColor) {
+        AccentColor.BLUE -> Color(0xFF1565C0)
+        AccentColor.GREEN -> Color(0xFF2E7D32)
+        AccentColor.PURPLE -> Color(0xFF6A1B9A)
+        AccentColor.ORANGE -> Color(0xFFEF6C00)
+    }
+    val scheme = if (dark) {
+        darkColorScheme(
+            primary = if (settings.highContrast) Color(0xFF90CAF9) else accent,
+            onPrimary = Color.Black,
+            background = if (settings.highContrast) Color.Black else Color(0xFF121212),
+            onBackground = Color.White,
+            surface = if (settings.highContrast) Color(0xFF1A1A1A) else Color(0xFF1E1E1E),
+            onSurface = Color.White,
+        )
+    } else {
+        lightColorScheme(
+            primary = if (settings.highContrast) Color(0xFF003C8F) else accent,
+            onPrimary = Color.White,
+            background = Color.White,
+            onBackground = Color.Black,
+            surface = Color.White,
+            onSurface = Color.Black,
+        )
+    }
+    val baseDensity = LocalDensity.current
+    val density = Density(
+        density = baseDensity.density,
+        fontScale = baseDensity.fontScale * (settings.fontScalePercent / 100f),
+    )
+    MaterialTheme(colorScheme = scheme) {
+        CompositionLocalProvider(LocalDensity provides density) {
+            Surface(modifier = Modifier.fillMaxSize()) {
+                content()
+            }
         }
     }
 }
@@ -1039,6 +1300,13 @@ private fun ModelSettingsScreen(
             )
         }
         Text("پیش‌فرض خاموش است؛ خاطرهٔ حساس و راز به مدل نمی‌رن.")
+        Text(
+            text = localStatus,
+            modifier = Modifier.semantics {
+                liveRegion = LiveRegionMode.Assertive
+                contentDescription = localStatus
+            },
+        )
         Button(
             onClick = {
                 try {
@@ -1095,7 +1363,8 @@ private fun ModelSettingsScreen(
                     }
                     settings.save(config)
                     apiKey = ""; fallbackApiKey = ""; geminiApiKey = ""; workerSecret = ""
-                    localStatus = "تنظیمات مدل ذخیره شد؛ توکن در حافظهٔ امن کوچک ماند."
+                    val reloaded = settings.load()
+                    localStatus = if (reloaded.isConfigured) "تنظیمات مدل ذخیره شد و مدل واقعی تنظیم شده؛ ارائه‌دهنده: ${reloaded.provider.persianName}." else "تنظیمات ذخیره شد، ولی مدل واقعی هنوز تنظیم نشده؛ ارائه‌دهندهٔ انتخاب‌شده: ${reloaded.provider.persianName}. کلید یا Secret همان ارائه‌دهنده را وارد کن."
                     onStatus(localStatus)
                 } catch (error: Exception) {
                     localStatus = error.message ?: "تنظیمات مدل ذخیره نشد."

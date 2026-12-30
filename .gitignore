@@ -12,3 +12,7 @@ memory-export*.md
 local.properties
 *.apk
 *.aab
+*.jks
+*.keystore
+*.p12
+keystore.properties

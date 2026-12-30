@@ -1,0 +1,845 @@
+package com.amiralizaheri.protectorai
+
+import android.app.Activity
+import android.content.Intent
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.dp
+import java.io.ByteArrayOutputStream
+import java.text.DateFormat
+import java.util.Date
+import java.util.concurrent.Executors
+
+internal enum class SettingsSection(val title: String, val description: String) {
+    APPEARANCE("ظاهر و تم", "تم روشن و تیره و هماهنگ با گوشی، رنگ اصلی، اندازهٔ نوشته و چیدمان"),
+    MODEL("مدل", "ارائه‌دهنده، کلیدهای امن، fallback و اجازهٔ حافظهٔ حساس"),
+    MEMORY("حافظه و Import Memory", "حافظهٔ اصلی یا بلندمدت، حافظهٔ کد و حافظهٔ امن کوچک، جدا از هم"),
+    CONNECTORS("کانکتورها", "اتصال مستقیم به سرویس‌ها، جدا از افزونه و MCP"),
+    EXTENSIONS("افزونه‌ها، مهارت‌ها و MCP", "افزونه و مهارت و سرور MCP، جدا از کانکتور"),
+    UPDATE("به‌روزرسانی", "بررسی خودکار هنگام اجرای اپ و درخواست نصب نسخهٔ تازه"),
+    PRIVACY("حریم خصوصی", "حالت خصوصی، یادگیری خودکار و مرز رازها"),
+    ACCESSIBILITY("دسترس‌پذیری و صدا", "TalkBack، کنتراست، حرکت، پیام وضعیت و صدای خواندن"),
+    ABOUT("دربارهٔ Protector AI", "نسخهٔ فعلی و مرزهای واقعی این نسخه"),
+}
+
+@Composable
+internal fun UnifiedSettingsScreen(
+    database: ProtectorDatabase,
+    appSettingsStore: AppSettingsStore,
+    appSettings: AppSettingsState,
+    onSettingsChanged: (AppSettingsState) -> Unit,
+    privateMode: Boolean,
+    updateInfo: UpdateInfo?,
+    onCheckUpdateNow: () -> Unit,
+    onOpenModel: () -> Unit,
+    onOpenMemory: () -> Unit,
+    onOpenExtensions: () -> Unit,
+    onOpenVault: () -> Unit,
+    onBack: () -> Unit,
+    initialSection: SettingsSection = SettingsSection.APPEARANCE,
+) {
+    val context = LocalContext.current
+    var section by remember(initialSection) { mutableStateOf(initialSection) }
+    var status by remember {
+        mutableStateOf("تنظیمات یکپارچهٔ Protector AI؛ هر تغییر همان لحظه ذخیره و از منبع ذخیره دوباره خوانده و راستی‌آزمایی می‌شود.")
+    }
+    var refresh by remember { mutableStateOf(0) }
+    val executor = remember { Executors.newSingleThreadExecutor() }
+
+    fun saveSettings(next: AppSettingsState, successMessage: String) {
+        try {
+            val reloaded = appSettingsStore.save(next)
+            onSettingsChanged(reloaded)
+            status = "$successMessage ذخیره و راستی‌آزمایی شد."
+        } catch (error: Exception) {
+            status = error.message ?: "ذخیرهٔ تنظیمات کامل نشد و ذخیره‌شده اعلام نمی‌شود."
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("تنظیمات", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            text = status,
+            modifier = Modifier.semantics {
+                liveRegion = LiveRegionMode.Assertive
+                contentDescription = status
+            },
+        )
+        Text("بخش‌های تنظیمات")
+        SettingsSection.entries.forEach { item ->
+            val selected = section == item
+            OutlinedButton(
+                onClick = {
+                    section = item
+                    status = "بخش ${item.title} باز شد. ${item.description}."
+                },
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = "${item.title}. ${item.description}" +
+                        if (selected) " انتخاب شده." else ""
+                },
+            ) {
+                Text((if (selected) "انتخاب شده: " else "") + item.title)
+            }
+        }
+
+        Text(section.title, style = MaterialTheme.typography.titleLarge)
+        Text(section.description)
+
+        when (section) {
+            SettingsSection.APPEARANCE -> {
+                Text("تم")
+                ThemeMode.entries.forEach { mode ->
+                    OutlinedButton(
+                        onClick = {
+                            saveSettings(appSettings.copy(themeMode = mode), "تم ${mode.persianName}")
+                        },
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "تم ${mode.persianName}" +
+                                if (appSettings.themeMode == mode) " انتخاب شده" else ""
+                        },
+                    ) {
+                        Text((if (appSettings.themeMode == mode) "انتخاب شده: " else "") + mode.persianName)
+                    }
+                }
+                Text("رنگ اصلی")
+                AccentColor.entries.forEach { accent ->
+                    OutlinedButton(
+                        onClick = {
+                            saveSettings(appSettings.copy(accentColor = accent), "رنگ اصلی ${accent.persianName}")
+                        },
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = "رنگ اصلی ${accent.persianName}" +
+                                if (appSettings.accentColor == accent) " انتخاب شده" else ""
+                        },
+                    ) {
+                        Text((if (appSettings.accentColor == accent) "انتخاب شده: " else "") + accent.persianName)
+                    }
+                }
+                SettingsSwitch(
+                    title = "کنتراست بالا",
+                    description = "رنگ‌ها پررنگ‌تر و خواناتر می‌شوند.",
+                    checked = appSettings.highContrast,
+                ) { saveSettings(appSettings.copy(highContrast = it), "کنتراست بالا ${if (it) "روشن" else "خاموش"}") }
+                Text("اندازهٔ نوشته: ${appSettings.fontScalePercent} درصد")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(90, 100, 115, 130, 150).forEach { percent ->
+                        OutlinedButton(
+                            onClick = {
+                                saveSettings(appSettings.copy(fontScalePercent = percent), "اندازهٔ نوشته $percent درصد")
+                            },
+                            modifier = Modifier.semantics {
+                                contentDescription = "اندازهٔ نوشته $percent درصد" +
+                                    if (appSettings.fontScalePercent == percent) " انتخاب شده" else ""
+                            },
+                        ) { Text("$percent٪") }
+                    }
+                }
+                SettingsSwitch(
+                    title = "چیدمان فشرده",
+                    description = "فاصله‌های صفحه کمتر می‌شوند؛ ترتیب کنترل‌ها عوض نمی‌شود.",
+                    checked = appSettings.compactLayout,
+                ) { saveSettings(appSettings.copy(compactLayout = it), "چیدمان فشرده ${if (it) "روشن" else "خاموش"}") }
+            }
+
+            SettingsSection.MODEL -> {
+                val config = remember(refresh) { ModelSettings(context).load() }
+                Text(
+                    if (config.isConfigured) {
+                        "مدل واقعی تنظیم شده؛ ارائه‌دهندهٔ فعلی: ${config.provider.persianName}."
+                    } else {
+                        "مدل واقعی هنوز تنظیم نشده؛ ارائه‌دهندهٔ انتخاب‌شده: ${config.provider.persianName}."
+                    }
+                )
+                Text("کلید و Secret فقط در کارت امن و حافظهٔ امن کوچک وارد می‌شوند و مقدارشان نمایش داده نمی‌شود.")
+                Button(
+                    onClick = onOpenModel,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "باز کردن تنظیمات مدل" },
+                ) { Text("باز کردن تنظیمات مدل") }
+            }
+
+            SettingsSection.MEMORY -> {
+                MemorySettingsSection(
+                    database = database,
+                    privateMode = privateMode,
+                    refresh = refresh,
+                    onRefresh = { refresh++ },
+                    onStatus = { status = it },
+                    onOpenMemory = onOpenMemory,
+                    onOpenVault = onOpenVault,
+                )
+            }
+
+            SettingsSection.CONNECTORS -> {
+                ConnectorsSettingsSection(
+                    database = database,
+                    privateMode = privateMode,
+                    refresh = refresh,
+                    onRefresh = { refresh++ },
+                    onStatus = { status = it },
+                    executor = executor,
+                )
+            }
+
+            SettingsSection.EXTENSIONS -> {
+                val extensions = remember(refresh) { database.extensions() }
+                Text("افزونه و مهارت و MCP از کانکتور جدا هستند. کد دلخواه افزونه خودکار اجرا نمی‌شود و فراخوانی MCP تأیید می‌خواهد.")
+                Text("ثبت‌شده‌ها: ${extensions.size} مورد؛ فعال‌ها: ${extensions.count { it.enabled }} مورد.")
+                Button(
+                    onClick = onOpenExtensions,
+                    modifier = Modifier.fillMaxWidth().semantics {
+                        contentDescription = "باز کردن افزونه‌ها، مهارت‌ها و MCP"
+                    },
+                ) { Text("باز کردن افزونه‌ها، مهارت‌ها و MCP") }
+            }
+
+            SettingsSection.UPDATE -> {
+                UpdateSettingsSection(
+                    appSettings = appSettings,
+                    updateInfo = updateInfo,
+                    onSave = { next, message -> saveSettings(next, message) },
+                    onCheckUpdateNow = onCheckUpdateNow,
+                    onStatus = { status = it },
+                )
+            }
+
+            SettingsSection.PRIVACY -> {
+                SettingsSwitch(
+                    title = "حالت خصوصی به‌صورت پیش‌فرض",
+                    description = "وقتی اپ تازه باز می‌شود، پیام و خاطرهٔ تازه ذخیره نمی‌شود تا خودت خاموشش کنی.",
+                    checked = appSettings.privateModeByDefault,
+                ) {
+                    saveSettings(
+                        appSettings.copy(privateModeByDefault = it),
+                        "حالت خصوصی پیش‌فرض ${if (it) "روشن" else "خاموش"}",
+                    )
+                }
+                SettingsSwitch(
+                    title = "یادگیری و حافظهٔ خودکار",
+                    description = "کم‌خطرها خودکار فعال می‌شوند و حساس‌ها واسه تأیید می‌مانند. خاموشش کنی، گفت‌وگو واسه حافظه ذخیره نمی‌شود.",
+                    checked = appSettings.automaticMemory,
+                ) {
+                    saveSettings(
+                        appSettings.copy(automaticMemory = it),
+                        "یادگیری خودکار ${if (it) "روشن" else "خاموش"}",
+                    )
+                }
+                Text("راز، رمز، توکن و کلید هرگز وارد چت یا حافظهٔ معمولی نمی‌شوند؛ فقط کارت امن و حافظهٔ امن کوچک.")
+                Text("فرستادن خاطرهٔ حساس به مدل و fallback در بخش مدل جدا تنظیم می‌شوند و پیش‌فرض خاموش‌اند.")
+                Button(
+                    onClick = onOpenVault,
+                    modifier = Modifier.fillMaxWidth().semantics { contentDescription = "باز کردن حافظهٔ امن کوچک" },
+                ) { Text("باز کردن حافظهٔ امن کوچک") }
+            }
+
+            SettingsSection.ACCESSIBILITY -> {
+                SettingsSwitch(
+                    title = "پیام وضعیت روشن و کامل",
+                    description = "نتیجهٔ ذخیره، خطا و قدم بعدی با متن روشن اعلام می‌شود.",
+                    checked = appSettings.verboseStatus,
+                ) {
+                    saveSettings(appSettings.copy(verboseStatus = it), "پیام وضعیت کامل ${if (it) "روشن" else "خاموش"}")
+                }
+                SettingsSwitch(
+                    title = "کاهش حرکت",
+                    description = "حرکت و انیمیشن غیرضروری کم می‌شود؛ ترتیب و نام کنترل‌ها ثابت می‌ماند.",
+                    checked = appSettings.reduceMotion,
+                ) {
+                    saveSettings(appSettings.copy(reduceMotion = it), "کاهش حرکت ${if (it) "روشن" else "خاموش"}")
+                }
+                Text("سرعت خواندن با صدای بلند: ${appSettings.ttsRatePercent} درصد")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(75, 100, 125, 150).forEach { percent ->
+                        OutlinedButton(
+                            onClick = {
+                                saveSettings(appSettings.copy(ttsRatePercent = percent), "سرعت صدا $percent درصد")
+                            },
+                            modifier = Modifier.semantics { contentDescription = "سرعت خواندن $percent درصد" },
+                        ) { Text("$percent٪") }
+                    }
+                }
+                Text("زیر و بمی صدا: ${appSettings.ttsPitchPercent} درصد")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf(75, 100, 125, 150).forEach { percent ->
+                        OutlinedButton(
+                            onClick = {
+                                saveSettings(appSettings.copy(ttsPitchPercent = percent), "زیر و بمی صدا $percent درصد")
+                            },
+                            modifier = Modifier.semantics { contentDescription = "زیر و بمی صدا $percent درصد" },
+                        ) { Text("$percent٪") }
+                    }
+                }
+                Text("همهٔ دکمه‌ها و کادرهای اصلی برچسب فارسی دارند و وضعیت مهم با Live Region اعلام می‌شود.")
+            }
+
+            SettingsSection.ABOUT -> {
+                val packageInfo = remember {
+                    runCatching {
+                        context.packageManager.getPackageInfo(context.packageName, 0)
+                    }.getOrNull()
+                }
+                Text("Protector AI، دستیار اندروید فارسی و دسترس‌پذیر با حافظهٔ تحت کنترل کاربر.")
+                Text("نسخهٔ فعلی: ${packageInfo?.versionName ?: "نامشخص"}؛ شمارهٔ نسخه: ${packageInfo?.compatLongVersionCode() ?: 0}")
+                Text("مرز واقعی: نصب به‌روزرسانی بدون اجازهٔ اندروید و تأیید تو خودکار انجام نمی‌شود. اجرای کد دلخواه افزونه، شل کامل لینوکس و Gradle روی گوشی هنوز نیست.")
+            }
+        }
+
+        Text(
+            text = status,
+            modifier = Modifier.semantics {
+                liveRegion = LiveRegionMode.Assertive
+                contentDescription = status
+            },
+        )
+        Button(
+            onClick = onBack,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "برگشت به گفت‌وگو" },
+        ) { Text("برگشت به گفت‌وگو") }
+    }
+}
+
+@Composable
+private fun SettingsSwitch(
+    title: String,
+    description: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween,
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title)
+            Text(description)
+        }
+        Switch(
+            checked = checked,
+            onCheckedChange = onCheckedChange,
+            modifier = Modifier.semantics { contentDescription = title },
+        )
+    }
+}
+
+@Composable
+private fun MemorySettingsSection(
+    database: ProtectorDatabase,
+    privateMode: Boolean,
+    refresh: Int,
+    onRefresh: () -> Unit,
+    onStatus: (String) -> Unit,
+    onOpenMemory: () -> Unit,
+    onOpenVault: () -> Unit,
+) {
+    val context = LocalContext.current
+    val active = remember(refresh) { database.memories(MemoryStatus.ACTIVE) }
+    val proposals = remember(refresh) { database.memories(MemoryStatus.PROPOSAL) }
+    val vaultCount = remember(refresh) { SecureVaultDatabase(context).entries().size }
+    var pendingTarget by remember { mutableStateOf<MemoryImportTarget?>(null) }
+
+    fun readUri(uri: Uri): String {
+        val input = context.contentResolver.openInputStream(uri)
+            ?: throw IllegalArgumentException("فایل انتخاب‌شده خوانده نشد.")
+        return input.use {
+            val buffer = ByteArray(8192)
+            val out = ByteArrayOutputStream()
+            while (true) {
+                val read = it.read(buffer)
+                if (read < 0) break
+                require(out.size() + read <= MemoryImportParser.MAX_BYTES) {
+                    "فایل Import Memory بیش از دو مگابایت است."
+                }
+                out.write(buffer, 0, read)
+            }
+            out.toString(Charsets.UTF_8.name())
+        }
+    }
+
+    val fileLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val target = pendingTarget
+        pendingTarget = null
+        if (uri == null || target == null) {
+            onStatus("Import Memory لغو شد؛ چیزی وارد نشد.")
+            return@rememberLauncherForActivityResult
+        }
+        try {
+            if (privateMode) throw IllegalArgumentException("در حالت خصوصی Import Memory انجام نمی‌شود.")
+            val content = readUri(uri)
+            when (target) {
+                MemoryImportTarget.MAIN, MemoryImportTarget.CODE -> {
+                    val entries = MemoryImportParser.parse(content, target)
+                    val kind = if (target == MemoryImportTarget.CODE) MemoryKind.CODE else MemoryKind.FACT
+                    val result = database.importMemories(
+                        entries = entries,
+                        kind = kind,
+                        source = "Import Memory: ${target.persianName}",
+                        privateMode = privateMode,
+                    )
+                    onStatus(
+                        "Import ${target.persianName} تموم و راستی‌آزمایی شد: " +
+                            "${result.importedActive} مورد فعال، ${result.importedProposals} مورد حساس واسه تأیید، " +
+                            "${result.duplicates} مورد تکراری و ${result.rejectedSecrets} مورد دارای راز رد شد."
+                    )
+                }
+                MemoryImportTarget.SECURE -> {
+                    val vault = SecureVaultDatabase(context)
+                    val before = vault.entries().size
+                    val imported = vault.importEncryptedBackup(content, userApproved = true)
+                    val after = vault.entries().size
+                    check(after == before + imported) {
+                        "Import حافظهٔ امن پس از نوشتن راستی‌آزمایی نشد."
+                    }
+                    onStatus("Import حافظهٔ امن کوچک تموم و راستی‌آزمایی شد: $imported مورد رمزنگاری‌شده وارد شد؛ مقدار راز نمایش داده نشد.")
+                }
+            }
+            onRefresh()
+        } catch (error: Exception) {
+            onStatus(error.message ?: "Import Memory کامل نشد؛ موفقیت اعلام نمی‌شود.")
+        }
+    }
+
+    Text("حافظهٔ اصلی یا بلندمدت: ${active.count { it.kind != MemoryKind.CODE }} مورد فعال")
+    Text("حافظهٔ کد و قانون‌های کد: ${active.count { it.kind == MemoryKind.CODE }} مورد فعال")
+    Text("حافظهٔ امن کوچک: $vaultCount مورد؛ مقدار رازها نمایش داده نمی‌شود.")
+    Text("پیشنهادهای حساس واسه تأیید: ${proposals.size} مورد")
+    Text("حافظهٔ کد و ترجیح‌های پایدار در هر درخواست مدل جلوتر می‌آیند. حافظهٔ اصلی وقتی مرتبط باشد می‌آید. مقدار راز حافظهٔ امن به مدل نمی‌رود و فقط ابزار داخلی با تأیید از آن استفاده می‌کند.")
+    Text("قالب Import حافظهٔ اصلی و کد: متن یا Markdown با هر خط یک مورد، یا JSON دارای memories یا items یا rules. مورد حساس پیشنهاد می‌شود و مورد دارای راز رد می‌شود.")
+    Button(
+        onClick = {
+            pendingTarget = MemoryImportTarget.MAIN
+            fileLauncher.launch(arrayOf("text/plain", "text/markdown", "application/json"))
+        },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "Import Memory به حافظهٔ اصلی یا بلندمدت"
+        },
+    ) { Text("Import به حافظهٔ اصلی یا بلندمدت") }
+    Button(
+        onClick = {
+            pendingTarget = MemoryImportTarget.CODE
+            fileLauncher.launch(arrayOf("text/plain", "text/markdown", "application/json"))
+        },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "Import Memory به حافظهٔ کد و قانون‌های کد"
+        },
+    ) { Text("Import به حافظهٔ کد") }
+    Text("Import حافظهٔ امن فقط پشتیبان رمزنگاری‌شدهٔ خود Protector AI را می‌گیرد؛ فایل متنی دارای رمز و توکن وارد نمی‌شود.")
+    Button(
+        onClick = {
+            pendingTarget = MemoryImportTarget.SECURE
+            fileLauncher.launch(arrayOf("application/json", "text/plain"))
+        },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "Import پشتیبان رمزنگاری‌شده به حافظهٔ امن کوچک"
+        },
+    ) { Text("Import پشتیبان رمزنگاری‌شدهٔ حافظهٔ امن") }
+    OutlinedButton(
+        onClick = onOpenMemory,
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "باز کردن مدیریت حافظه" },
+    ) { Text("مدیریت حافظهٔ اصلی و کد") }
+    OutlinedButton(
+        onClick = onOpenVault,
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "باز کردن حافظهٔ امن کوچک و کارت امن" },
+    ) { Text("حافظهٔ امن کوچک و کارت امن") }
+}
+
+@Composable
+private fun ConnectorsSettingsSection(
+    database: ProtectorDatabase,
+    privateMode: Boolean,
+    refresh: Int,
+    onRefresh: () -> Unit,
+    onStatus: (String) -> Unit,
+    executor: java.util.concurrent.ExecutorService,
+) {
+    val context = LocalContext.current
+    var name by remember { mutableStateOf("") }
+    var service by remember { mutableStateOf("") }
+    var endpoint by remember { mutableStateOf("") }
+    var authReference by remember { mutableStateOf("") }
+    var permissions by remember { mutableStateOf("") }
+    val connectors = remember(refresh) { database.connectors() }
+
+    Text("کانکتور اتصال مستقیم به یک سرویس است و از افزونه، مهارت و MCP جداست.")
+    Text("مقدار توکن اینجا نوشته نمی‌شود؛ فقط عنوان مرجعش در حافظهٔ امن کوچک را بنویس.")
+    OutlinedTextField(
+        value = name, onValueChange = { name = it },
+        label = { Text("نام کانکتور") },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "نام کانکتور" },
+    )
+    OutlinedTextField(
+        value = service, onValueChange = { service = it },
+        label = { Text("نام سرویس کانکتور") },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "نام سرویس کانکتور" },
+    )
+    OutlinedTextField(
+        value = endpoint, onValueChange = { endpoint = it },
+        label = { Text("نشانی HTTPS کانکتور") },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "نشانی HTTPS کانکتور" },
+        singleLine = true,
+    )
+    OutlinedTextField(
+        value = authReference, onValueChange = { authReference = it },
+        label = { Text("عنوان مرجع راز در حافظهٔ امن کوچک، اختیاری") },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "عنوان مرجع راز کانکتور در حافظهٔ امن کوچک"
+        },
+    )
+    OutlinedTextField(
+        value = permissions, onValueChange = { permissions = it },
+        label = { Text("اجازه‌های کانکتور، روشن و جدا") },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "اجازه‌های کانکتور" },
+        minLines = 2,
+    )
+    Button(
+        onClick = {
+            try {
+                val saved = database.saveConnector(
+                    name, service, endpoint, authReference, permissions, privateMode,
+                )
+                if (!privateMode) {
+                    database.addMemory(
+                        "کانکتور «${saved.name}» برای سرویس ${saved.service} ثبت شد ولی هنوز فعال نیست. اجازه‌ها: ${saved.permissions.ifBlank { "ثبت نشده" }}",
+                        MemoryKind.CODE, "بخش کانکتورها", false,
+                    )
+                }
+                name = ""; service = ""; endpoint = ""; authReference = ""; permissions = ""
+                onStatus("کانکتور «${saved.name}» ذخیره و از SQLite دوباره خوانده و راستی‌آزمایی شد؛ هنوز فعال نیست.")
+                onRefresh()
+            } catch (error: Exception) {
+                onStatus(error.message ?: "ذخیرهٔ کانکتور کامل نشد.")
+            }
+        },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "ثبت کانکتور" },
+    ) { Text("ثبت کانکتور") }
+
+    Text("کانکتورهای ثبت‌شده", style = MaterialTheme.typography.titleMedium)
+    if (connectors.isEmpty()) Text("هنوز کانکتوری ثبت نشده است.")
+    connectors.forEach { connector ->
+        Text("${connector.name}؛ سرویس: ${connector.service}؛ ${if (connector.enabled) "فعال" else "غیرفعال"}")
+        Text("نشانی: ${connector.endpoint}")
+        Text("مرجع راز: ${connector.authReference.ifBlank { "ندارد" }}؛ اجازه‌ها: ${connector.permissions.ifBlank { "ثبت نشده" }}")
+        Text("آخرین تست: ${connector.lastTestResult}")
+        var confirmEnable by remember(connector.id) { mutableStateOf(false) }
+        var confirmTest by remember(connector.id) { mutableStateOf(false) }
+        var confirmDelete by remember(connector.id) { mutableStateOf(false) }
+        if (confirmEnable) {
+            AlertDialog(
+                onDismissRequest = { confirmEnable = false },
+                title = { Text("فعال‌سازی کانکتور ${connector.name}") },
+                text = { Text("این کانکتور جدا از افزونه و MCP فعال شود؟ اجازه‌ها: ${connector.permissions.ifBlank { "ثبت نشده" }}") },
+                confirmButton = {
+                    Button(onClick = {
+                        val ok = !privateMode && database.setConnectorEnabled(connector.id, true)
+                        if (ok) {
+                            database.recordApproval("فعال‌سازی کانکتور", connector.name, "تأیید شد")
+                            database.addMemory(
+                                "کانکتور «${connector.name}» با تأیید کاربر فعال شد.",
+                                MemoryKind.CODE, "بخش کانکتورها", false,
+                            )
+                            onStatus("کانکتور «${connector.name}» فعال و راستی‌آزمایی شد.")
+                            onRefresh()
+                        } else {
+                            onStatus("فعال‌سازی کانکتور کامل نشد.")
+                        }
+                        confirmEnable = false
+                    }) { Text("تأیید فعال‌سازی") }
+                },
+                dismissButton = {
+                    OutlinedButton(onClick = { confirmEnable = false }) { Text("انجام نده") }
+                },
+            )
+        }
+        if (confirmTest) {
+            AlertDialog(
+                onDismissRequest = { confirmTest = false },
+                title = { Text("تست کانکتور ${connector.name}") },
+                text = {
+                    Text(
+                        if (connector.authReference.isBlank()) {
+                            "یک درخواست GET به نشانی کانکتور فرستاده شود؟"
+                        } else {
+                            "راز مرجع «${connector.authReference}» فقط داخلی از حافظهٔ امن کوچک خوانده و به همین کانکتور فرستاده شود؟ مقدارش نمایش داده نمی‌شود."
+                        }
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        confirmTest = false
+                        onStatus("تست کانکتور «${connector.name}» شروع شد.")
+                        executor.execute {
+                            val result = try {
+                                ConnectorClient(context).test(connector, userApproved = true)
+                            } catch (error: Exception) {
+                                error.message ?: "تست کانکتور کامل نشد."
+                            }
+                            database.updateConnectorTestResult(connector.id, result)
+                            (context as? Activity)?.runOnUiThread {
+                                onStatus(result)
+                                onRefresh()
+                            }
+                        }
+                    }) { Text("تأیید تست") }
+                },
+                dismissButton = {
+                    OutlinedButton(onClick = { confirmTest = false }) { Text("انجام نده") }
+                },
+            )
+        }
+        if (confirmDelete) {
+            AlertDialog(
+                onDismissRequest = { confirmDelete = false },
+                title = { Text("حذف کانکتور ${connector.name}") },
+                text = { Text("کانکتور حذف شود؟ راز حافظهٔ امن کوچک حذف نمی‌شود.") },
+                confirmButton = {
+                    Button(onClick = {
+                        val ok = database.deleteConnector(connector.id)
+                        onStatus(if (ok) "کانکتور «${connector.name}» حذف و راستی‌آزمایی شد." else "حذف کانکتور کامل نشد.")
+                        confirmDelete = false
+                        onRefresh()
+                    }) { Text("تأیید حذف") }
+                },
+                dismissButton = {
+                    OutlinedButton(onClick = { confirmDelete = false }) { Text("انجام نده") }
+                },
+            )
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!connector.enabled) {
+                Button(
+                    onClick = { confirmEnable = true },
+                    modifier = Modifier.semantics { contentDescription = "فعال کردن کانکتور ${connector.name}" },
+                ) { Text("فعال کردن") }
+            } else {
+                OutlinedButton(
+                    onClick = {
+                        val ok = database.setConnectorEnabled(connector.id, false)
+                        onStatus(if (ok) "کانکتور «${connector.name}» غیرفعال و راستی‌آزمایی شد." else "غیرفعال‌سازی کانکتور کامل نشد.")
+                        onRefresh()
+                    },
+                    modifier = Modifier.semantics { contentDescription = "غیرفعال کردن کانکتور ${connector.name}" },
+                ) { Text("غیرفعال کردن") }
+            }
+            OutlinedButton(
+                onClick = { confirmTest = true },
+                modifier = Modifier.semantics { contentDescription = "تست کانکتور ${connector.name}" },
+            ) { Text("تست اتصال") }
+            OutlinedButton(
+                onClick = { confirmDelete = true },
+                modifier = Modifier.semantics { contentDescription = "حذف کانکتور ${connector.name}" },
+            ) { Text("حذف") }
+        }
+    }
+}
+
+@Composable
+private fun UpdateSettingsSection(
+    appSettings: AppSettingsState,
+    updateInfo: UpdateInfo?,
+    onSave: (AppSettingsState, String) -> Unit,
+    onCheckUpdateNow: () -> Unit,
+    onStatus: (String) -> Unit,
+) {
+    val context = LocalContext.current
+    var manifestUrl by remember(appSettings.updateManifestUrl) { mutableStateOf(appSettings.updateManifestUrl) }
+    val packageInfo = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+    }
+    val dateFormat = remember { DateFormat.getDateTimeInstance() }
+
+    Text("نسخهٔ فعلی: ${packageInfo?.versionName ?: "نامشخص"}؛ شمارهٔ نسخه: ${packageInfo?.compatLongVersionCode() ?: 0}")
+    SettingsSwitch(
+        title = "بررسی خودکار به‌روزرسانی",
+        description = "هنگام اجرای اپ و در فاصلهٔ انتخاب‌شده، منبع امن بررسی می‌شود و اگر نسخهٔ تازه بود اپ درخواست به‌روزرسانی می‌دهد.",
+        checked = appSettings.autoUpdateCheck,
+    ) {
+        onSave(
+            appSettings.copy(autoUpdateCheck = it),
+            "بررسی خودکار به‌روزرسانی ${if (it) "روشن" else "خاموش"}",
+        )
+    }
+    Text("فاصلهٔ بررسی هنگام اجرای اپ: هر ${appSettings.updateCheckIntervalHours} ساعت")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf(1, 6, 12, 24).forEach { hours ->
+            OutlinedButton(
+                onClick = {
+                    onSave(
+                        appSettings.copy(updateCheckIntervalHours = hours),
+                        "فاصلهٔ بررسی به‌روزرسانی هر $hours ساعت",
+                    )
+                },
+                modifier = Modifier.semantics {
+                    contentDescription = "بررسی به‌روزرسانی هر $hours ساعت" +
+                        if (appSettings.updateCheckIntervalHours == hours) " انتخاب شده" else ""
+                },
+            ) { Text("$hours ساعت") }
+        }
+    }
+    OutlinedTextField(
+        value = manifestUrl,
+        onValueChange = { manifestUrl = it },
+        label = { Text("نشانی HTTPS فایل مشخصات به‌روزرسانی") },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "نشانی HTTPS فایل مشخصات به‌روزرسانی"
+        },
+        singleLine = true,
+    )
+    Text("فایل مشخصات باید JSON دارای versionCode و versionName و apkUrl باشد؛ sha256 اختیاری است. نشانی باید HTTPS و بدون توکن باشد.")
+    Button(
+        onClick = {
+            onSave(appSettings.copy(updateManifestUrl = manifestUrl), "منبع به‌روزرسانی")
+        },
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "ذخیرهٔ منبع به‌روزرسانی" },
+    ) { Text("ذخیرهٔ منبع به‌روزرسانی") }
+    Button(
+        onClick = onCheckUpdateNow,
+        modifier = Modifier.fillMaxWidth().semantics { contentDescription = "بررسی به‌روزرسانی همین حالا" },
+    ) { Text("بررسی به‌روزرسانی همین حالا") }
+    Text("آخرین بررسی: ${if (appSettings.lastUpdateCheckAt > 0) dateFormat.format(Date(appSettings.lastUpdateCheckAt)) else "انجام نشده"}")
+    Text("نتیجهٔ آخرین بررسی: ${appSettings.lastUpdateResult}")
+    if (updateInfo != null) {
+        Text("نسخهٔ تازهٔ ${updateInfo.versionName} آماده است.")
+        if (updateInfo.notes.isNotBlank()) Text(updateInfo.notes)
+        if (updateInfo.sha256.isNotBlank()) Text("کد بررسی APK در فایل مشخصات هست؛ پیش از نصب با منبع رسمی مقایسه کن.")
+        Button(
+            onClick = {
+                try {
+                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.apkUrl))
+                    context.startActivity(intent)
+                    onStatus("نشانی دانلود نسخهٔ تازه باز شد؛ نصب فقط با تأیید تو و اجازهٔ اندروید انجام می‌شود.")
+                } catch (error: Exception) {
+                    onStatus(error.message ?: "باز کردن نشانی به‌روزرسانی کامل نشد.")
+                }
+            },
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = "دانلود و نصب نسخهٔ تازهٔ ${updateInfo.versionName}"
+            },
+        ) { Text("دانلود و نصب نسخهٔ تازه") }
+    }
+    Text("اپ خودش نصب بی‌اجازه انجام نمی‌دهد؛ دانلود و نصب با تأیید تو و صفحهٔ نصب اندروید است.")
+}
+
+@Composable
+internal fun NavigationMenuScreen(
+    updateInfo: UpdateInfo?,
+    onBack: () -> Unit,
+    onOpenChat: () -> Unit,
+    onOpenSettingsSection: (SettingsSection) -> Unit,
+    onOpenModel: () -> Unit,
+    onOpenMemory: () -> Unit,
+    onOpenExtensions: () -> Unit,
+    onOpenVault: () -> Unit,
+    onOpenAgent: (String) -> Unit,
+    onOpenResearch: () -> Unit,
+    onOpenQueue: () -> Unit,
+    onCheckUpdate: () -> Unit,
+) {
+    val context = LocalContext.current
+    val packageInfo = remember {
+        runCatching { context.packageManager.getPackageInfo(context.packageName, 0) }.getOrNull()
+    }
+    Column(
+        modifier = Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("منوی ناوبری", style = MaterialTheme.typography.headlineMedium)
+        Text(
+            "Protector AI؛ نسخهٔ ${packageInfo?.versionName ?: "نامشخص"}" +
+                if (updateInfo != null) "؛ نسخهٔ تازهٔ ${updateInfo.versionName} آماده است." else "."
+        )
+        Button(
+            onClick = onOpenChat,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "گفت‌وگو" },
+        ) { Text("گفت‌وگو") }
+        Button(
+            onClick = { onOpenAgent("Chat") },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "بخش Chat ایجنت" },
+        ) { Text("Chat ایجنت") }
+        Button(
+            onClick = { onOpenAgent("Code") },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "بخش Code ایجنت" },
+        ) { Text("Code ایجنت") }
+        Button(
+            onClick = onOpenResearch,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "پژوهش وب" },
+        ) { Text("پژوهش وب") }
+        Button(
+            onClick = onOpenQueue,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "صف کارها" },
+        ) { Text("صف کارها") }
+
+        Text("تنظیمات", style = MaterialTheme.typography.titleLarge)
+        SettingsSection.entries.forEach { section ->
+            OutlinedButton(
+                onClick = { onOpenSettingsSection(section) },
+                modifier = Modifier.fillMaxWidth().semantics {
+                    contentDescription = "تنظیمات ${section.title}. ${section.description}"
+                },
+            ) { Text(section.title) }
+        }
+
+        Text("دسترسی سریع", style = MaterialTheme.typography.titleLarge)
+        Button(
+            onClick = onOpenModel,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "تنظیمات مدل" },
+        ) { Text("تنظیمات مدل") }
+        Button(
+            onClick = onOpenMemory,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "مدیریت حافظهٔ اصلی و کد" },
+        ) { Text("مدیریت حافظه") }
+        Button(
+            onClick = onOpenVault,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "حافظهٔ امن کوچک" },
+        ) { Text("حافظهٔ امن کوچک") }
+        Button(
+            onClick = onOpenExtensions,
+            modifier = Modifier.fillMaxWidth().semantics {
+                contentDescription = "افزونه‌ها، مهارت‌ها و MCP"
+            },
+        ) { Text("افزونه‌ها، مهارت‌ها و MCP") }
+        Button(
+            onClick = onCheckUpdate,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "بررسی به‌روزرسانی" },
+        ) { Text("بررسی به‌روزرسانی") }
+        Button(
+            onClick = { onOpenSettingsSection(SettingsSection.ABOUT) },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "دربارهٔ اپ" },
+        ) { Text("دربارهٔ اپ") }
+        OutlinedButton(
+            onClick = onBack,
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "بستن منوی ناوبری" },
+        ) { Text("بستن منو") }
+    }
+}

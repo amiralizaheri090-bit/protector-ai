@@ -6,6 +6,19 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+// Release signing material stays outside the repository. Supply these values
+// through the environment when building a signed release; never commit them.
+val releaseStoreFile = System.getenv("PROTECTOR_RELEASE_STORE_FILE")?.takeIf { it.isNotBlank() }
+val releaseStorePassword = System.getenv("PROTECTOR_RELEASE_STORE_PASSWORD")?.takeIf { it.isNotBlank() }
+val releaseKeyAlias = System.getenv("PROTECTOR_RELEASE_KEY_ALIAS")?.takeIf { it.isNotBlank() }
+val releaseKeyPassword = System.getenv("PROTECTOR_RELEASE_KEY_PASSWORD")?.takeIf { it.isNotBlank() }
+val hasReleaseSigning = listOf(
+    releaseStoreFile,
+    releaseStorePassword,
+    releaseKeyAlias,
+    releaseKeyPassword,
+).all { it != null }
+
 android {
     namespace = "com.amiralizaheri.protectorai"
     compileSdk = 37
@@ -28,14 +41,29 @@ android {
             enableV3Signing = true
             enableV4Signing = false
         }
+        if (hasReleaseSigning) {
+            create("release") {
+                storeFile = file(requireNotNull(releaseStoreFile))
+                storePassword = releaseStorePassword
+                keyAlias = releaseKeyAlias
+                keyPassword = releaseKeyPassword
+                enableV1Signing = true
+                enableV2Signing = true
+                enableV3Signing = true
+                enableV4Signing = false
+            }
+        }
     }
     buildTypes {
         debug {
-            // APK قابل نصب تحویلی نباید debuggable باشد؛ کلید release واقعی بدون انتخاب کاربر ساخته نمی‌شود.
+            // APK قابل نصب تحویلی نباید debuggable باشد.
             isDebuggable = false
             isJniDebuggable = false
         }
         release {
+            if (hasReleaseSigning) {
+                signingConfig = signingConfigs.getByName("release")
+            }
             isDebuggable = false
             isMinifyEnabled = true
             isShrinkResources = true
@@ -66,6 +94,20 @@ android {
         }
     }
 }
+
+tasks.matching { it.name in setOf("assembleRelease", "bundleRelease", "packageRelease") }
+    .configureEach {
+        doFirst {
+            check(hasReleaseSigning) {
+                "Release signing is not configured. Set PROTECTOR_RELEASE_STORE_FILE, " +
+                    "PROTECTOR_RELEASE_STORE_PASSWORD, PROTECTOR_RELEASE_KEY_ALIAS, and " +
+                    "PROTECTOR_RELEASE_KEY_PASSWORD from the private keystore properties file."
+            }
+            check(file(requireNotNull(releaseStoreFile)).isFile) {
+                "Release keystore file does not exist."
+            }
+        }
+    }
 
 dependencies {
     val composeBom = platform("androidx.compose:compose-bom:2026.12.00")

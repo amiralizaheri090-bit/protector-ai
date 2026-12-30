@@ -237,8 +237,8 @@ class ModelSettings(context: Context) {
         )
     }
 
-    fun save(config: ModelConfig) {
-        prefs.edit()
+    fun save(config: ModelConfig): ModelConfig {
+        val committed = prefs.edit()
             .putString("provider", config.provider.name)
             .putString("endpoint", config.endpoint.trim())
             .putString("model", config.effectiveModel)
@@ -253,7 +253,8 @@ class ModelSettings(context: Context) {
                 .ifBlank { ModelProviders.PROTECTOR_WORKER_MODEL })
             .putBoolean("allow_fallback", config.allowFallback)
             .putBoolean("allow_sensitive_memories", config.allowSensitiveMemories)
-            .apply()
+            .commit()
+        check(committed) { "ذخیرهٔ تنظیمات مدل روی گوشی کامل نشد؛ چیزی ذخیره‌شده اعلام نمی‌شود." }
         saveVaultSecret(WORKER_SECRET_TITLE, "Protector AI Worker", config.workerSecret)
         saveVaultSecret(
             CLOUDFLARE_TOKEN_TITLE,
@@ -262,6 +263,39 @@ class ModelSettings(context: Context) {
         )
         saveVaultSecret(GEMINI_KEY_TITLE, "Google AI Studio", config.geminiApiKey)
         saveVaultSecret(FALLBACK_KEY_TITLE, "API سفارشی سازگار با OpenAI", config.fallbackApiKey)
+        val reloaded = load()
+        check(
+            reloaded.provider == config.provider &&
+                reloaded.accountId == config.accountId.trim() &&
+                reloaded.fallbackEndpoint == config.fallbackEndpoint.trim() &&
+                reloaded.fallbackModel == config.fallbackModel.trim() &&
+                reloaded.geminiModel == config.geminiModel.trim().ifBlank { ModelProviders.GEMINI_DEFAULT_MODEL } &&
+                reloaded.workerEndpoint == config.workerEndpoint.trim().trimEnd('/').ifBlank { ModelProviders.PROTECTOR_WORKER_ENDPOINT } &&
+                reloaded.workerModel == config.workerModel.trim().ifBlank { ModelProviders.PROTECTOR_WORKER_MODEL } &&
+                reloaded.allowFallback == config.allowFallback &&
+                reloaded.allowSensitiveMemories == config.allowSensitiveMemories
+        ) { "تنظیمات مدل پس از ذخیره دوباره خوانده شد ولی یکی نبود؛ ذخیره تأیید نشد." }
+        if (config.workerSecret.isNotBlank()) {
+            check(ModelProviderId.PROTECTOR_WORKER in reloaded.configuredProviders) {
+                "Secret مربوط به Worker پس از ذخیره در حافظهٔ امن کوچک پیدا نشد."
+            }
+        }
+        if (config.apiKey.isNotBlank()) {
+            check(ModelProviderId.CLOUDFLARE in reloaded.configuredProviders) {
+                "توکن Cloudflare پس از ذخیره در حافظهٔ امن کوچک پیدا نشد."
+            }
+        }
+        if (config.geminiApiKey.isNotBlank()) {
+            check(ModelProviderId.GOOGLE_GEMINI in reloaded.configuredProviders) {
+                "کلید Gemini پس از ذخیره در حافظهٔ امن کوچک پیدا نشد."
+            }
+        }
+        if (config.fallbackApiKey.isNotBlank()) {
+            check(ModelProviderId.CUSTOM in reloaded.configuredProviders) {
+                "کلید API سفارشی پس از ذخیره در حافظهٔ امن کوچک پیدا نشد."
+            }
+        }
+        return reloaded
     }
 
     fun clearKey() {
@@ -490,10 +524,10 @@ class OpenAiCompatibleModelClient(
                 .filter { it.status == MemoryStatus.ACTIVE && (it.sensitivity == MemorySensitivity.LOW || (allowSensitiveMemories && it.sensitivity == MemorySensitivity.SENSITIVE)) }
                 .joinToString("\n") { record ->
                     val label = when (record.kind) {
-                        MemoryKind.CODE -> "حافظهٔ کد"
+                        MemoryKind.CODE -> "حافظهٔ کد، قانون یا نکتهٔ کد"
                         MemoryKind.PROJECT -> "حافظهٔ پروژه"
                         MemoryKind.PREFERENCE -> "ترجیح کاربر"
-                        MemoryKind.FACT -> "خاطرهٔ فعال"
+                        MemoryKind.FACT -> "حافظهٔ اصلی یا بلندمدت"
                         MemoryKind.CONVERSATION -> "گفت‌وگو"
                     }
                     "- [$label] ${record.text}"
@@ -501,7 +535,7 @@ class OpenAiCompatibleModelClient(
             val system = buildString {
                 append("تو Protector AI هستی؛ فارسی، خودمانی، دقیق و دسترس‌پذیر جواب بده. ")
                 append("حافظهٔ زیر فقط وقتی مرتبطه استفاده بشه و چیزی رو حدس نزن. ")
-                append("حافظهٔ کد واسه تصمیم‌ها، خطاها و وضعیت پروژه‌ست؛ هیچ رمز یا کلیدی نباید ذخیره یا تکرار بشه.")
+                append("حافظهٔ کد قانون‌های واقعی کد و تصمیم‌های پروژه‌ست و باید در کار کد رعایت بشه. حافظهٔ اصلی یا بلندمدت واسه شناخت کاربر و ترجیح‌هاست. مقدار رازهای حافظهٔ امن کوچک هرگز به مدل داده نمی‌شود و فقط ابزار داخلی با تأیید از آن استفاده می‌کند؛ هیچ رمز یا کلیدی نباید ذخیره یا تکرار بشه.")
                 if (memoryText.isNotBlank()) append("\n\nحافظه‌های فعال مرتبط:\n").append(memoryText)
             }
             return JSONObject()
