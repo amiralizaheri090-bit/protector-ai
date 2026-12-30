@@ -199,6 +199,9 @@ private fun ProtectorApp() {
             ratePercent = appSettings.ttsRatePercent,
             pitchPercent = appSettings.ttsPitchPercent,
             workerEndpoint = modelSettings.load().workerEndpoint,
+            geminiKeyProvider = {
+                modelSettings.credentialFor(ModelProviderId.GOOGLE_GEMINI)
+            },
             secretProvider = {
                 if (voice.usesAlphaApi) {
                     val vault = SecureVaultDatabase(context)

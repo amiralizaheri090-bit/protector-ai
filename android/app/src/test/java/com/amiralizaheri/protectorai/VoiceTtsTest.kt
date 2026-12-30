@@ -35,6 +35,11 @@ class VoiceTtsTest {
         assertEquals("صدای مرد، فرید", ProtectorVoice.FARID.selectionLabel)
         assertFalse(ProtectorVoice.DILARA.usesAlphaApi)
         assertFalse(ProtectorVoice.FARID.usesAlphaApi)
+        assertEquals("Charon", ProtectorVoice.SHAHAB.geminiVoiceName)
+        assertEquals("Kore", ProtectorVoice.MAHTAB.geminiVoiceName)
+        assertEquals(null, ProtectorVoice.DILARA.geminiVoiceName)
+        assertEquals(null, ProtectorVoice.FARID.geminiVoiceName)
+        assertEquals("gemini-3.8-flash-tts", ProtectorVoicePlayer.GEMINI_TTS_MODEL)
     }
 
     @Test
@@ -81,5 +86,17 @@ class VoiceTtsTest {
         assertEquals(a, b)
         assertTrue(a != c)
         assertTrue(a.endsWith(".mp3"))
+        assertTrue(SpeechText.cacheKey(ProtectorVoice.SHAHAB, 100, 100, "سلام").endsWith(".wav"))
+    }
+
+    @Test
+    fun geminiPcmIsWrappedAsPlayableWav() {
+        val pcm = ByteArray(4800) { (it % 127).toByte() }
+        val wav = ProtectorVoicePlayer.wrapPcmAsWav(pcm, sampleRate = 24_000)
+        assertEquals(44 + pcm.size, wav.size)
+        assertEquals("RIFF", String(wav.copyOfRange(0, 4), Charsets.US_ASCII))
+        assertEquals("WAVE", String(wav.copyOfRange(8, 12), Charsets.US_ASCII))
+        assertEquals("data", String(wav.copyOfRange(36, 40), Charsets.US_ASCII))
+        assertTrue(wav.copyOfRange(44, wav.size).contentEquals(pcm))
     }
 }

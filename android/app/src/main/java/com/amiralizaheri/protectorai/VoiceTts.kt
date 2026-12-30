@@ -12,8 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * چهار صدای اصلی Protector AI، با انتخاب صریح کاربر:
- * دل‌آرا (زن) و فرید (مرد) از Worker، و شهاب (مرد) و مهتاب (زن) آیسادا
- * از API رسمی آلفا؛ هر چهارتا فارسی و انگلیسی داخل همان جمله را با همان
+ * دل‌آرا (زن) و فرید (مرد) از Worker، و شهاب (مرد، Charon) و مهتاب
+ * (زن، Kore) اول از API رسمی Gemini و اگر کلید Gemini نبود یا خطا داد،
+ * از API آلفا؛ هر چهارتا فارسی و انگلیسی داخل همان جمله را با همان
  * یک صدا می‌خوانند.
  *
  * سنتز تازه آنلاین است و از Worker خود کاربر می‌گذرد (احراز هویت با همان
@@ -26,11 +27,12 @@ enum class ProtectorVoice(
     val persianName: String,
     val genderLabel: String,
     val usesAlphaApi: Boolean = false,
+    val geminiVoiceName: String? = null,
 ) {
     DILARA("fa-IR-DilaraNeural", "دل‌آرا", "زن"),
     FARID("fa-IR-FaridNeural", "فرید", "مرد"),
-    SHAHAB("shahab", "شهاب", "مرد", usesAlphaApi = true),
-    MAHTAB("mahtab", "مهتاب", "زن", usesAlphaApi = true);
+    SHAHAB("shahab", "شهاب", "مرد", usesAlphaApi = true, geminiVoiceName = "Charon"),
+    MAHTAB("mahtab", "مهتاب", "زن", usesAlphaApi = true, geminiVoiceName = "Kore");
 
     val selectionLabel: String
         get() = "صدای $genderLabel، $persianName"
@@ -83,10 +85,11 @@ object SpeechText {
     }
 
     fun cacheKey(voice: ProtectorVoice, ratePercent: Int, pitchPercent: Int, chunk: String): String {
-        val material = "${voice.voiceId}|$ratePercent|$pitchPercent|$chunk"
+        val material = "v2|${voice.voiceId}|${voice.geminiVoiceName.orEmpty()}|$ratePercent|$pitchPercent|$chunk"
         val digest = MessageDigest.getInstance("SHA-256")
             .digest(material.toByteArray(Charsets.UTF_8))
-        return digest.joinToString("") { "%02x".format(it) } + ".mp3"
+        return digest.joinToString("") { "%02x".format(it) } +
+            if (voice.geminiVoiceName != null) ".wav" else ".mp3"
     }
 }
 
@@ -132,6 +135,7 @@ class ProtectorVoicePlayer(context: Context) {
         pitchPercent: Int,
         workerEndpoint: String,
         secretProvider: () -> String,
+        geminiKeyProvider: () -> String = { "" },
         onStatus: (String) -> Unit,
         onFinished: () -> Unit,
         onFailure: (String) -> Unit,
@@ -160,7 +164,7 @@ class ProtectorVoicePlayer(context: Context) {
                                 throw (error.cause as? Exception) ?: error
                             }
                         }
-                        else obtainChunk(chunk, voice, ratePercent, pitchPercent, workerEndpoint, secretProvider) { fromCache ->
+                        else obtainChunk(chunk, voice, ratePercent, pitchPercent, workerEndpoint, secretProvider, geminiKeyProvider) { fromCache ->
                             if (!fromCache) usedCacheOnly = false
                         }
                     } catch (error: Exception) {
@@ -173,7 +177,7 @@ class ProtectorVoicePlayer(context: Context) {
                     val next = chunks.getOrNull(index + 1)
                     if (next != null) {
                         prefetched = prefetcher.submit<File> {
-                            obtainChunk(next, voice, ratePercent, pitchPercent, workerEndpoint, secretProvider) { fromCache ->
+                            obtainChunk(next, voice, ratePercent, pitchPercent, workerEndpoint, secretProvider, geminiKeyProvider) { fromCache ->
                                 if (!fromCache) usedCacheOnly = false
                             }
                         }
@@ -210,6 +214,7 @@ class ProtectorVoicePlayer(context: Context) {
         pitchPercent: Int,
         workerEndpoint: String,
         secretProvider: () -> String,
+        geminiKeyProvider: () -> String,
         onSource: (fromCache: Boolean) -> Unit,
     ): File {
         val file = File(cacheDir, SpeechText.cacheKey(voice, ratePercent, pitchPercent, chunk))
@@ -220,25 +225,36 @@ class ProtectorVoicePlayer(context: Context) {
         }
         onSource(false)
         val secret = secretProvider()
-        if (secret.isBlank()) {
-            throw VoiceTtsException(
-                if (voice.usesAlphaApi) {
-                    "واسه صدای ${voice.persianName} اول کلید API آلفا رو در کارت امن بخش " +
-                        "دسترس‌پذیری و صدا وارد کن؛ ثبت‌نامش در api.appalpha.ir با حساب گوگل " +
-                        "انجام می‌شه و اعتبار هدیه داره. این متن هم هنوز توی کش آفلاین نیست."
-                } else {
-                    "واسه صدای ${voice.persianName} اول Secret مربوط به Worker Protector AI رو " +
-                        "در کارت امن تنظیمات مدل وارد کن؛ این متن هم هنوز توی کش آفلاین نیست."
-                }
-            )
-        }
         if (voice.usesAlphaApi) {
-            val bytes = synthesizeWithAlphaApi(chunk, voice, secret)
+            val geminiKey = runCatching { geminiKeyProvider() }.getOrDefault("")
+            if (geminiKey.isBlank() && secret.isBlank()) {
+                throw VoiceTtsException(
+                    "واسه صدای ${voice.persianName} اول کلید Google AI Studio/Gemini رو در کارت امن " +
+                        "بخش دسترس‌پذیری و صدا وارد کن؛ کلید رو از aistudio.google.com/apikey بگیر " +
+                        "و فقط همان‌جا بچسبان، نه توی چت. این متن هم هنوز توی کش آفلاین نیست."
+                )
+            }
+            val bytes = if (geminiKey.isNotBlank()) {
+                try {
+                    synthesizeWithGeminiApi(chunk, voice, geminiKey)
+                } catch (error: VoiceTtsException) {
+                    if (secret.isBlank()) throw error
+                    synthesizeWithAlphaApi(chunk, voice, secret)
+                }
+            } else {
+                synthesizeWithAlphaApi(chunk, voice, secret)
+            }
             val temp = File(cacheDir, file.name + ".tmp")
             temp.writeBytes(bytes)
             check(temp.renameTo(file)) { "کش صدا روی گوشی ذخیره نشد." }
             pruneCache()
             return file
+        }
+        if (secret.isBlank()) {
+            throw VoiceTtsException(
+                "واسه صدای ${voice.persianName} اول Secret مربوط به Worker Protector AI رو " +
+                    "در کارت امن تنظیمات مدل وارد کن؛ این متن هم هنوز توی کش آفلاین نیست."
+            )
         }
         val endpoint = workerEndpoint.trim().trimEnd('/')
             .ifBlank { ModelProviders.PROTECTOR_WORKER_ENDPOINT }
@@ -305,6 +321,117 @@ class ProtectorVoicePlayer(context: Context) {
             )
         } finally {
             connection.disconnect()
+        }
+    }
+
+
+    /**
+     * سنتز شهاب (Charon) و مهتاب (Kore) از API رسمی Gemini:
+     * مدل gemini-3.8-flash-tts، ردیف رایگان AI Studio، تشخیص خودکار زبان
+     * و فارسی و انگلیسی با همان یک صدا. خروجی PCM خام ۲۴ کیلوهرتز است و
+     * اینجا داخل WAV گذاشته می‌شود. کلید فقط از حافظهٔ امن کوچک می‌آید.
+     */
+    private fun synthesizeWithGeminiApi(chunk: String, voice: ProtectorVoice, apiKey: String): ByteArray {
+        val voiceName = voice.geminiVoiceName
+            ?: throw VoiceTtsException("صدای ${voice.persianName} صدای Gemini ندارد.")
+        val url = "https://generativelanguage.googleapis.com/v1beta/models/" +
+            "$GEMINI_TTS_MODEL:generateContent"
+        val connection = java.net.URL(url).openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 20_000
+            connection.readTimeout = 90_000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.setRequestProperty("Accept", "application/json")
+            connection.setRequestProperty("x-goog-api-key", apiKey)
+            val payload = JSONObject()
+                .put(
+                    "contents",
+                    org.json.JSONArray().put(
+                        JSONObject().put(
+                            "parts",
+                            org.json.JSONArray().put(JSONObject().put("text", chunk)),
+                        ),
+                    ),
+                )
+                .put(
+                    "generationConfig",
+                    JSONObject()
+                        .put("responseModalities", org.json.JSONArray().put("AUDIO"))
+                        .put(
+                            "speechConfig",
+                            JSONObject().put(
+                                "voiceConfig",
+                                JSONObject().put(
+                                    "prebuiltVoiceConfig",
+                                    JSONObject().put("voiceName", voiceName),
+                                ),
+                            ),
+                        ),
+                )
+                .toString()
+            connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+            if (status !in 200..299) {
+                throw VoiceTtsException(
+                    when (status) {
+                        400 -> "Gemini درخواست صدای ${voice.persianName} رو قبول نکرد؛ ممکنه مدل یا منطقهٔ حساب اجازه نده."
+                        401, 403 -> "کلید Gemini قبول نشد یا حساب اجازهٔ TTS نداره؛ صدای ${voice.persianName} ساخته نشد. ایران در مناطق مجاز رسمی Gemini نیست و ممکنه همین گیر باشد."
+                        429 -> "سهمیهٔ رایگان Gemini تموم شده یا درخواست زیاد شده؛ کمی بعد دوباره تلاش کن."
+                        else -> "Gemini پاسخ معتبر نداد؛ اینترنت رو بررسی کن و دوباره تلاش کن."
+                    }
+                )
+            }
+            val data = runCatching {
+                JSONObject(text).getJSONArray("candidates").getJSONObject(0)
+                    .getJSONObject("content").getJSONArray("parts").getJSONObject(0)
+                    .getJSONObject("inlineData").getString("data")
+            }.getOrNull()
+            if (data.isNullOrBlank()) {
+                throw VoiceTtsException("Gemini فایل صدای ${voice.persianName} رو برنگردوند؛ پخش نشد.")
+            }
+            val pcm = android.util.Base64.decode(data, android.util.Base64.DEFAULT)
+            if (pcm.isEmpty() || pcm.size > 8 * 1024 * 1024) {
+                throw VoiceTtsException("فایل صدای ${voice.persianName} معتبر نبود؛ پخش نشد.")
+            }
+            return wrapPcmAsWav(pcm, sampleRate = 24_000)
+        } catch (error: VoiceTtsException) {
+            throw error
+        } catch (error: Exception) {
+            throw VoiceTtsException(
+                "اتصال به Gemini واسه ساخت صدای ${voice.persianName} کامل نشد و این متن توی کش آفلاین نیست؛ " +
+                    "اینترنت رو بررسی کن و دوباره تلاش کن."
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    companion object {
+        const val GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
+        const val MAX_CACHE_BYTES = 50L * 1024 * 1024
+        const val MAX_CACHE_FILES = 200
+
+        /** PCM خام شانزده‌بیتی تک‌کاناله را داخل سربرگ WAV می‌گذارد. */
+        fun wrapPcmAsWav(pcm: ByteArray, sampleRate: Int): ByteArray {
+            val out = java.io.ByteArrayOutputStream(44 + pcm.size)
+            fun writeAscii(value: String) = out.write(value.toByteArray(Charsets.US_ASCII))
+            fun writeIntLE(value: Int) {
+                out.write(value and 0xff); out.write((value shr 8) and 0xff)
+                out.write((value shr 16) and 0xff); out.write((value shr 24) and 0xff)
+            }
+            fun writeShortLE(value: Int) {
+                out.write(value and 0xff); out.write((value shr 8) and 0xff)
+            }
+            writeAscii("RIFF"); writeIntLE(36 + pcm.size); writeAscii("WAVE")
+            writeAscii("fmt "); writeIntLE(16); writeShortLE(1); writeShortLE(1)
+            writeIntLE(sampleRate); writeIntLE(sampleRate * 2); writeShortLE(2); writeShortLE(16)
+            writeAscii("data"); writeIntLE(pcm.size); out.write(pcm)
+            return out.toByteArray()
         }
     }
 
@@ -410,7 +537,7 @@ class ProtectorVoicePlayer(context: Context) {
     }
 
     private fun pruneCache() {
-        val files = cacheDir.listFiles { f -> f.name.endsWith(".mp3") }
+        val files = cacheDir.listFiles { f -> f.name.endsWith(".mp3") || f.name.endsWith(".wav") }
             ?.sortedBy { it.lastModified() } ?: return
         var total = files.sumOf { it.length() }
         var count = files.size
@@ -451,8 +578,4 @@ class ProtectorVoicePlayer(context: Context) {
         }
     }
 
-    companion object {
-        const val MAX_CACHE_BYTES = 50L * 1024 * 1024
-        const val MAX_CACHE_FILES = 200
-    }
 }

@@ -298,7 +298,7 @@ internal fun UnifiedSettingsScreen(
                 Text("صدای خواندن با صدای بلند")
                 Text(
                     "چهار صدای اصلی هستن: دل‌آرا زن و فرید مرد از Worker خودت، و شهاب مرد " +
-                        "و مهتاب زن آیسادا از API رسمی آلفا. هر چهارتا فارسی و انگلیسی داخل " +
+                        "و مهتاب زن اول از API رایگان Gemini با صداهای Charon و Kore و اگه نشد از آلفا. هر چهارتا فارسی و انگلیسی داخل " +
                         "جمله رو با همون یک صدا می‌خونن. ساخت صدای تازه آنلاینه و ساخت شهاب " +
                         "و مهتاب کندتره؛ متن‌هایی که یک بار خونده شدن توی کش می‌مونن و بعداً " +
                         "آفلاین هم پخش می‌شن."
@@ -320,6 +320,7 @@ internal fun UnifiedSettingsScreen(
                         Text((if (selected) "انتخاب شده: " else "") + voice.selectionLabel)
                     }
                 }
+                GeminiApiKeyCard(onStatus = { status = it })
                 AlphaApiKeyCard(onStatus = { status = it })
                 Text("سرعت خواندن با صدای بلند: ${appSettings.ttsRatePercent} درصد")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -913,6 +914,58 @@ private fun LogSettingsSection(onStatus: (String) -> Unit) {
     OutlinedButton(onClick = { appLog.clear(); logText = appLog.readAll(); onStatus("لاگ پاک شد.") }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "پاک کردن لاگ" }) { Text("پاک کردن لاگ") }
 }
 
+
+
+/** کارت امن کلید Gemini واسه شهاب و مهتاب؛ همان کلید مدل Gemini است و فقط در حافظهٔ امن کوچک می‌ماند. */
+@Composable
+internal fun GeminiApiKeyCard(onStatus: (String) -> Unit) {
+    val context = LocalContext.current
+    var key by remember { mutableStateOf("") }
+    var saved by remember {
+        mutableStateOf(SecureVaultDatabase(context).findByTitle(ModelSettings.GEMINI_KEY_TITLE) != null)
+    }
+    Text("کارت امن کلید Google AI Studio/Gemini واسه شهاب و مهتاب")
+    Text(
+        if (saved) {
+            "کلید Gemini ذخیره شده و مقدارش نمایش داده نمی‌شه. شهاب با صدای Charon و مهتاب با صدای Kore از Gemini خوانده می‌شن؛ واسه عوض کردنش کلید تازه رو وارد کن."
+        } else {
+            "واسه شهاب و مهتاب، در Chrome گوشی aistudio.google.com/apikey رو با حساب FRP باز کن و کلید Protector AI رو کپی کن؛ بعد فقط اینجا بچسبان، نه توی چت. مستقیم در حافظهٔ امن کوچک ذخیره می‌شه."
+        }
+    )
+    OutlinedTextField(
+        value = key,
+        onValueChange = { key = it },
+        label = { Text("کلید Google AI Studio/Gemini، محرمانه") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "کارت امن کلید Google AI Studio/Gemini واسه شهاب و مهتاب"
+        },
+    )
+    Button(
+        onClick = {
+            val clean = key.trim()
+            if (clean.isBlank()) {
+                onStatus("اول کلید Gemini رو در کارت امن وارد کن.")
+            } else {
+                runCatching {
+                    val vault = SecureVaultDatabase(context)
+                    vault.findByTitle(ModelSettings.GEMINI_KEY_TITLE)?.let { vault.delete(it.id, userApproved = true) }
+                    vault.add(ModelSettings.GEMINI_KEY_TITLE, "کلید API", clean, service = "Google AI Studio/Gemini")
+                    check(vault.findByTitle(ModelSettings.GEMINI_KEY_TITLE) != null) { "ذخیرهٔ کلید راستی‌آزمایی نشد." }
+                }.onSuccess {
+                    key = ""
+                    saved = true
+                    onStatus("کلید Gemini در حافظهٔ امن کوچک ذخیره و راستی‌آزمایی شد؛ شهاب و مهتاب آماده‌ان.")
+                }.onFailure { error ->
+                    onStatus("ذخیرهٔ کلید Gemini کامل نشد: ${error.message}")
+                }
+            }
+        },
+        modifier = Modifier.fillMaxWidth().semantics {
+            contentDescription = "ذخیرهٔ کلید Gemini در حافظهٔ امن کوچک"
+        },
+    ) { Text("ذخیرهٔ کلید Gemini") }
+}
 
 internal const val ALPHA_API_KEY_TITLE = "کلید API آلفا واسه صدای آیسادا"
 
