@@ -78,7 +78,7 @@ jobs:
           "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$APK" | tee /tmp/apk-badging.txt
           grep -q "package: name='com.amiralizaheri.protectorai'" /tmp/apk-badging.txt
           grep -q "versionCode='2'" /tmp/apk-badging.txt
-          grep -q "sdkVersion:'26'" /tmp/apk-badging.txt
+          grep -q "minSdkVersion:'26'" /tmp/apk-badging.txt
           grep -q "targetSdkVersion:'37'" /tmp/apk-badging.txt
           unzip -Z1 "$APK" > /tmp/apk-files.txt
           grep -q "^lib/arm64-v8a/" /tmp/apk-files.txt
