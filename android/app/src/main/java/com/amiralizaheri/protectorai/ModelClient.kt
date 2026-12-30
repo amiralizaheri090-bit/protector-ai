@@ -17,9 +17,10 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 enum class ModelProviderId(val persianName: String) {
+    PROTECTOR_WORKER("Worker Protector AI"),
     CLOUDFLARE("Cloudflare Workers AI"),
     GOOGLE_GEMINI("Google AI Studio/Gemini"),
-    CUSTOM("OpenAI سازگار"),
+    CUSTOM("API سفارشی سازگار با OpenAI"),
 }
 
 data class ModelProviderPreset(
@@ -33,13 +34,22 @@ data class ModelProviderPreset(
 object ModelProviders {
     const val CLOUDFLARE_DEFAULT_MODEL = "@cf/meta/llama-3.3-70b-instruct-fp8-fast"
     const val CLOUDFLARE_FREE_NEURONS_PER_DAY = 10_000
-    const val GEMINI_DEFAULT_MODEL = "gemini-3.5-flash-lite"
+    const val GEMINI_DEFAULT_MODEL = "gemini-4-hydrogen"
     const val GEMINI_ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/openai"
+    const val PROTECTOR_WORKER_ENDPOINT = "https://protector-ai.amiralizaheri090.workers.dev"
+    const val PROTECTOR_WORKER_MODEL = CLOUDFLARE_DEFAULT_MODEL
 
     val presets = listOf(
         ModelProviderPreset(
+            ModelProviderId.PROTECTOR_WORKER,
+            "Worker Protector AI، ارائه‌دهندهٔ پیش‌فرض آماده",
+            "نشانی و مدل از قبل آماده‌اند؛ فقط Secret خودت را در کارت امن حافظهٔ امن کوچک وارد کن.",
+            PROTECTOR_WORKER_MODEL,
+            true,
+        ),
+        ModelProviderPreset(
             ModelProviderId.CLOUDFLARE,
-            "Cloudflare Workers AI، ارائه‌دهندهٔ اصلی رایگان",
+            "Cloudflare Workers AI مستقیم",
             "فعال با Account ID و توکن خودت؛ سهمیهٔ رایگان روزانه ده هزار Neuron داره.",
             CLOUDFLARE_DEFAULT_MODEL,
             true,
@@ -53,8 +63,8 @@ object ModelProviders {
         ),
         ModelProviderPreset(
             ModelProviderId.CUSTOM,
-            "OpenAI سازگار",
-            "حتماً نگه داشته شده؛ واسه fallback خودکار هنگام خطا یا تموم شدن سهمیه هم استفاده می‌شه.",
+            "API سفارشی سازگار با OpenAI",
+            "نشانی endpoint، نام مدل و کلید API سفارشی خودت را وارد کن؛ کلید فقط در حافظهٔ امن کوچک می‌ماند و واسه fallback خودکار هم استفاده می‌شه.",
             "",
             true,
         ),
@@ -73,16 +83,24 @@ data class ModelConfig(
     val endpoint: String = "",
     val model: String = "",
     val apiKey: String = "",
-    val provider: ModelProviderId = ModelProviderId.CUSTOM,
+    val provider: ModelProviderId = ModelProviderId.PROTECTOR_WORKER,
     val accountId: String = "",
     val fallbackEndpoint: String = "",
     val fallbackModel: String = "",
     val fallbackApiKey: String = "",
     val geminiApiKey: String = "",
     val geminiModel: String = ModelProviders.GEMINI_DEFAULT_MODEL,
+    val workerEndpoint: String = ModelProviders.PROTECTOR_WORKER_ENDPOINT,
+    val workerModel: String = ModelProviders.PROTECTOR_WORKER_MODEL,
+    val workerSecret: String = "",
+    val configuredProviders: Set<ModelProviderId> = emptySet(),
+    val allowFallback: Boolean = false,
+    val allowSensitiveMemories: Boolean = false,
 ) {
     val effectiveEndpoint: String
         get() = when (provider) {
+            ModelProviderId.PROTECTOR_WORKER -> workerEndpoint.trim().trimEnd('/')
+                .ifBlank { ModelProviders.PROTECTOR_WORKER_ENDPOINT }
             ModelProviderId.CLOUDFLARE -> runCatching {
                 ModelProviders.cloudflareEndpoint(accountId)
             }.getOrDefault("")
@@ -91,12 +109,16 @@ data class ModelConfig(
         }
 
     val effectiveModel: String
-        get() = model.trim().ifBlank {
+        get() = if (provider == ModelProviderId.PROTECTOR_WORKER) {
+            workerModel.trim().ifBlank { ModelProviders.PROTECTOR_WORKER_MODEL }
+        } else model.trim().ifBlank {
             when (provider) {
+                ModelProviderId.PROTECTOR_WORKER -> workerModel.trim()
+                    .ifBlank { ModelProviders.PROTECTOR_WORKER_MODEL }
                 ModelProviderId.CLOUDFLARE -> ModelProviders.CLOUDFLARE_DEFAULT_MODEL
                 ModelProviderId.GOOGLE_GEMINI -> geminiModel.trim()
                     .ifBlank { ModelProviders.GEMINI_DEFAULT_MODEL }
-                ModelProviderId.CUSTOM -> ""
+                ModelProviderId.CUSTOM -> fallbackModel.trim()
             }.ifBlank {
                 ""
             }
@@ -104,16 +126,23 @@ data class ModelConfig(
 
     val isConfigured: Boolean
         get() = when (provider) {
+            ModelProviderId.PROTECTOR_WORKER ->
+                effectiveEndpoint.isNotBlank() && effectiveModel.isNotBlank() &&
+                    (workerSecret.isNotBlank() || provider in configuredProviders)
             ModelProviderId.CLOUDFLARE ->
-                accountId.isNotBlank() && apiKey.isNotBlank() && effectiveEndpoint.isNotBlank()
-            ModelProviderId.GOOGLE_GEMINI -> geminiApiKey.isNotBlank() && effectiveModel.isNotBlank()
-            ModelProviderId.CUSTOM -> endpoint.isNotBlank() && model.isNotBlank()
+                accountId.isNotBlank() && effectiveEndpoint.isNotBlank() &&
+                    (apiKey.isNotBlank() || provider in configuredProviders)
+            ModelProviderId.GOOGLE_GEMINI -> effectiveModel.isNotBlank() &&
+                (geminiApiKey.isNotBlank() || provider in configuredProviders)
+            ModelProviderId.CUSTOM -> fallbackEndpoint.ifBlank { endpoint }.isNotBlank() &&
+                fallbackModel.ifBlank { model }.isNotBlank()
         }
 
     val hasFallback: Boolean
         get() = providerChain().size > 1
 
     fun providerConfig(id: ModelProviderId): ModelConfig = when (id) {
+        ModelProviderId.PROTECTOR_WORKER -> copy(provider = id, apiKey = workerSecret)
         ModelProviderId.CLOUDFLARE -> copy(provider = id)
         ModelProviderId.GOOGLE_GEMINI -> copy(
             provider = id,
@@ -122,14 +151,16 @@ data class ModelConfig(
         )
         ModelProviderId.CUSTOM -> copy(
             provider = id,
-            endpoint = fallbackEndpoint,
-            model = fallbackModel,
-            apiKey = fallbackApiKey,
+            endpoint = fallbackEndpoint.ifBlank { endpoint },
+            model = fallbackModel.ifBlank { model },
+            apiKey = fallbackApiKey.ifBlank { apiKey },
         )
     }
 
     fun providerChain(): List<ModelConfig> {
-        val order = listOf(provider) + ModelProviderId.entries.filter { it != provider }
+        val order = if (allowFallback) {
+            listOf(provider) + ModelProviderId.entries.filter { it != provider }
+        } else listOf(provider)
         return order.map { providerConfig(it) }.filter { it.isConfigured }
     }
 
@@ -163,26 +194,46 @@ class ModelSettings(context: Context) {
         vault.add(title, "توکن", clean, service = service, username = "")
     }
 
+    fun credentialFor(provider: ModelProviderId): String = when (provider) {
+        ModelProviderId.PROTECTOR_WORKER -> vaultSecret(WORKER_SECRET_TITLE)
+        ModelProviderId.CLOUDFLARE -> vaultSecret(CLOUDFLARE_TOKEN_TITLE)
+            .ifBlank { decrypt(prefs.getString("api_key_encrypted", "").orEmpty()) }
+        ModelProviderId.GOOGLE_GEMINI -> vaultSecret(GEMINI_KEY_TITLE)
+        ModelProviderId.CUSTOM -> vaultSecret(FALLBACK_KEY_TITLE).ifBlank { vaultSecret(MODEL_KEY_TITLE) }
+    }
+
+    /** بارگذاری تنظیمات بدون رمزگشایی هیچ کلیدی؛ فقط وجودشان از فرادادهٔ خزانه معلوم می‌شود. */
     fun load(): ModelConfig {
         val provider = runCatching {
-            ModelProviderId.valueOf(prefs.getString("provider", ModelProviderId.CLOUDFLARE.name).orEmpty())
-        }.getOrDefault(ModelProviderId.CLOUDFLARE)
-        val primaryKey = vaultSecret(CLOUDFLARE_TOKEN_TITLE)
-            .ifBlank { decrypt(prefs.getString("api_key_encrypted", "").orEmpty()) }
+            ModelProviderId.valueOf(prefs.getString("provider", ModelProviderId.PROTECTOR_WORKER.name).orEmpty())
+        }.getOrDefault(ModelProviderId.PROTECTOR_WORKER)
+        val configured = buildSet {
+            if (vault.findByTitle(WORKER_SECRET_TITLE) != null) add(ModelProviderId.PROTECTOR_WORKER)
+            if (vault.findByTitle(CLOUDFLARE_TOKEN_TITLE) != null || prefs.getString("api_key_encrypted", "").orEmpty().isNotBlank()) add(ModelProviderId.CLOUDFLARE)
+            if (vault.findByTitle(GEMINI_KEY_TITLE) != null) add(ModelProviderId.GOOGLE_GEMINI)
+            if (vault.findByTitle(FALLBACK_KEY_TITLE) != null || vault.findByTitle(MODEL_KEY_TITLE) != null) add(ModelProviderId.CUSTOM)
+        }
         return ModelConfig(
             endpoint = prefs.getString("endpoint", "").orEmpty(),
             model = prefs.getString("model", "").orEmpty()
                 .ifBlank { if (provider == ModelProviderId.CLOUDFLARE) ModelProviders.CLOUDFLARE_DEFAULT_MODEL else "" },
-            apiKey = primaryKey,
+            apiKey = "",
             provider = provider,
             accountId = prefs.getString("cloudflare_account_id", "").orEmpty(),
             fallbackEndpoint = prefs.getString("fallback_endpoint", "").orEmpty(),
             fallbackModel = prefs.getString("fallback_model", "").orEmpty(),
-            fallbackApiKey = vaultSecret(FALLBACK_KEY_TITLE)
-                .ifBlank { vaultSecret(MODEL_KEY_TITLE) },
-            geminiApiKey = vaultSecret(GEMINI_KEY_TITLE),
+            fallbackApiKey = "",
+            geminiApiKey = "",
             geminiModel = prefs.getString("gemini_model", ModelProviders.GEMINI_DEFAULT_MODEL)
                 .orEmpty().ifBlank { ModelProviders.GEMINI_DEFAULT_MODEL },
+            workerEndpoint = prefs.getString("worker_endpoint", ModelProviders.PROTECTOR_WORKER_ENDPOINT)
+                .orEmpty().ifBlank { ModelProviders.PROTECTOR_WORKER_ENDPOINT },
+            workerModel = prefs.getString("worker_model", ModelProviders.PROTECTOR_WORKER_MODEL)
+                .orEmpty().ifBlank { ModelProviders.PROTECTOR_WORKER_MODEL },
+            workerSecret = "",
+            configuredProviders = configured,
+            allowFallback = prefs.getBoolean("allow_fallback", false),
+            allowSensitiveMemories = prefs.getBoolean("allow_sensitive_memories", false),
         )
     }
 
@@ -196,29 +247,36 @@ class ModelSettings(context: Context) {
             .putString("fallback_model", config.fallbackModel.trim())
             .putString("gemini_model", config.geminiModel.trim()
                 .ifBlank { ModelProviders.GEMINI_DEFAULT_MODEL })
-            .remove("api_key_encrypted")
+            .putString("worker_endpoint", config.workerEndpoint.trim().trimEnd('/')
+                .ifBlank { ModelProviders.PROTECTOR_WORKER_ENDPOINT })
+            .putString("worker_model", config.workerModel.trim()
+                .ifBlank { ModelProviders.PROTECTOR_WORKER_MODEL })
+            .putBoolean("allow_fallback", config.allowFallback)
+            .putBoolean("allow_sensitive_memories", config.allowSensitiveMemories)
             .apply()
+        saveVaultSecret(WORKER_SECRET_TITLE, "Protector AI Worker", config.workerSecret)
         saveVaultSecret(
             CLOUDFLARE_TOKEN_TITLE,
             "Cloudflare",
             config.apiKey,
         )
         saveVaultSecret(GEMINI_KEY_TITLE, "Google AI Studio", config.geminiApiKey)
-        saveVaultSecret(FALLBACK_KEY_TITLE, "OpenAI سازگار", config.fallbackApiKey)
+        saveVaultSecret(FALLBACK_KEY_TITLE, "API سفارشی سازگار با OpenAI", config.fallbackApiKey)
     }
 
     fun clearKey() {
         prefs.edit().remove("api_key_encrypted").apply()
-        listOf(MODEL_KEY_TITLE, CLOUDFLARE_TOKEN_TITLE, GEMINI_KEY_TITLE, FALLBACK_KEY_TITLE).forEach { title ->
+        listOf(MODEL_KEY_TITLE, WORKER_SECRET_TITLE, CLOUDFLARE_TOKEN_TITLE, GEMINI_KEY_TITLE, FALLBACK_KEY_TITLE).forEach { title ->
             vault.findByTitle(title)?.let { vault.delete(it.id, userApproved = true) }
         }
     }
 
     companion object {
         const val MODEL_KEY_TITLE = "کلید مدل"
+        const val WORKER_SECRET_TITLE = "Secret مربوط به Worker Protector AI"
         const val CLOUDFLARE_TOKEN_TITLE = "توکن Cloudflare Workers AI"
         const val GEMINI_KEY_TITLE = "کلید Google AI Studio/Gemini"
-        const val FALLBACK_KEY_TITLE = "کلید OpenAI سازگار"
+        const val FALLBACK_KEY_TITLE = "کلید API سفارشی سازگار با OpenAI"
     }
 
     private fun secretKey(): SecretKey {
@@ -263,26 +321,43 @@ fun interface ModelTransport {
 
 class UrlConnectionTransport : ModelTransport {
     override fun post(url: String, headers: Map<String, String>, body: String): HttpResult {
-        val connection = URL(url).openConnection() as HttpURLConnection
-        connection.requestMethod = "POST"
-        connection.connectTimeout = 30_000
-        connection.readTimeout = 120_000
-        connection.doOutput = true
-        headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
-        connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
-        val status = connection.responseCode
-        val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-        val responseBody = stream?.let {
-            BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader -> reader.readText() }
-        }.orEmpty()
-        connection.disconnect()
-        return HttpResult(status, responseBody)
+        val uri = SafeUrl.validateHttps(url, allowQuery = false, resolveDns = true)
+        val connection = uri.toURL().openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 30_000
+            connection.readTimeout = 120_000
+            connection.doOutput = true
+            headers.forEach { (name, value) -> connection.setRequestProperty(name, value) }
+            connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            if (status in 300..399) {
+                throw ModelException("سرویس مدل redirect داد؛ واسه امنیت credential به مقصد دیگری فرستاده نشد.", status, "redirect")
+            }
+            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+            val responseBody = stream?.use { input ->
+                val buffer = ByteArray(8192)
+                val out = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    require(out.size() + read <= 2_000_000) { "پاسخ سرویس مدل بیش از حد بزرگ است." }
+                    out.write(buffer, 0, read)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }.orEmpty()
+            return HttpResult(status, responseBody)
+        } finally {
+            connection.disconnect()
+        }
     }
 }
 
-class ModelException(message: String) : Exception(message)
+class ModelException(message: String, val statusCode: Int? = null, val category: String = "model") : Exception(message)
 
 class OpenAiCompatibleModelClient(
+    private val credentialResolver: (ModelProviderId) -> String = { "" },
     private val transport: ModelTransport = UrlConnectionTransport(),
 ) {
     fun chat(config: ModelConfig, userText: String, memories: List<MemoryRecord>): String =
@@ -307,14 +382,15 @@ class OpenAiCompatibleModelClient(
                     if (index > 0) " با fallback" else ""
                 return answer.copy(usedFallback = index > 0, attempts = attempts)
             } catch (error: ModelException) {
+                if (chain.size == 1) throw error
                 lastError = error
-                attempts += "${providerConfig.provider.persianName}: ${error.message.orEmpty()}"
+                attempts += "${providerConfig.provider.persianName}: خطای ${error.category}"
             }
         }
         throw ModelException(
-            "همهٔ ارائه‌دهنده‌های تنظیم‌شده خطا دادن. " +
-                attempts.joinToString("؛ ") +
-                (lastError?.message?.let { " آخرین خطا: $it" } ?: "")
+            "ارائه‌دهندهٔ تنظیم‌شده خطا داد. " + attempts.joinToString("؛ "),
+            lastError?.statusCode,
+            lastError?.category ?: "model",
         )
     }
 
@@ -326,6 +402,8 @@ class OpenAiCompatibleModelClient(
         if (!config.isConfigured) {
             throw ModelException(
                 when (config.provider) {
+                    ModelProviderId.PROTECTOR_WORKER ->
+                        "Worker Protector AI آماده است؛ فقط Secret خودت را در کارت امن تنظیمات مدل وارد کن."
                     ModelProviderId.CLOUDFLARE ->
                         "Cloudflare Workers AI هنوز وصل نیست؛ Account ID و توکن خودت رو توی کارت امن تنظیمات مدل وارد کن."
                     ModelProviderId.GOOGLE_GEMINI ->
@@ -335,31 +413,36 @@ class OpenAiCompatibleModelClient(
                 }
             )
         }
-        val url = chatCompletionsUrl(config.effectiveEndpoint)
+        val url = if (config.provider == ModelProviderId.PROTECTOR_WORKER) workerChatUrl(config.effectiveEndpoint) else chatCompletionsUrl(config.effectiveEndpoint)
         val headers = mutableMapOf("Content-Type" to "application/json; charset=utf-8")
-        if (config.apiKey.isNotBlank()) headers["Authorization"] = "Bearer ${config.apiKey.trim()}"
+        val credential = (if (config.provider == ModelProviderId.PROTECTOR_WORKER) config.workerSecret else config.apiKey).ifBlank { credentialResolver(config.provider) }
+        if (credential.isNotBlank()) headers["Authorization"] = "Bearer ${credential.trim()}"
         val result = try {
-            transport.post(url, headers, requestBody(config.effectiveModel, userText, memories))
+            transport.post(url, headers, requestBody(config.effectiveModel, userText, memories, config.allowSensitiveMemories))
         } catch (error: Exception) {
             throw ModelException("اتصال به مدل کامل نشد؛ اینترنت و نشانی سرویس رو بررسی کن. (${error.javaClass.simpleName})")
         }
         if (result.status !in 200..299) {
-            val detail = runCatching {
-                JSONObject(result.body).optJSONObject("error")?.optString("message").orEmpty()
-            }.getOrDefault("")
-            if (config.provider == ModelProviderId.CLOUDFLARE && isQuotaError(result.status, detail, result.body)) {
+            if (config.provider == ModelProviderId.PROTECTOR_WORKER && result.status in listOf(401, 403)) {
+                throw ModelException("Secret مربوط به Worker Protector AI پذیرفته نشد؛ همان مقداری را در کارت امن وارد کن که در Cloudflare با نام PROTECTOR_API_KEY ذخیره کرده‌ای.", result.status, "auth")
+            }
+            if (config.provider == ModelProviderId.CLOUDFLARE && isQuotaError(result.status, "", result.body)) {
                 throw ModelException(
-                    "سهمیهٔ رایگان روزانهٔ Cloudflare Workers AI تموم شده؛ " +
-                        "ده هزار Neuron روزانه‌ست و بعد از بازنشانی روزانه دوباره می‌شه استفاده کرد."
+                    "سهمیهٔ رایگان روزانهٔ Cloudflare Workers AI تموم شده؛ ده هزار Neuron روزانه‌ست و بعد از بازنشانی روزانه دوباره می‌شه استفاده کرد.",
+                    result.status,
+                    "quota",
                 )
             }
-            throw ModelException(
-                "سرویس مدل خطا داد (کد ${result.status})" +
-                    if (detail.isBlank()) "." else ": $detail"
-            )
+            val category = when (result.status) {
+                401, 403 -> "auth"
+                429 -> "quota"
+                in 500..599 -> "server"
+                else -> "http"
+            }
+            throw ModelException("سرویس مدل خطا داد (کد ${result.status})؛ متن خطای سرور ذخیره نمی‌شود.", result.status, category)
         }
         return ModelAnswer(
-            text = parseResponse(result.body),
+            text = if (config.provider == ModelProviderId.PROTECTOR_WORKER) parseWorkerResponse(result.body) else parseResponse(result.body),
             provider = config.provider,
             model = config.effectiveModel,
         )
@@ -373,17 +456,38 @@ class OpenAiCompatibleModelClient(
     }
 
     companion object {
+        fun workerChatUrl(endpoint: String): String {
+            val clean = endpoint.trim().trimEnd('/')
+            SafeUrl.validateHttps(clean, allowQuery = false, resolveDns = false)
+            return if (clean.endsWith("/chat")) clean else "$clean/chat"
+        }
+
+        fun parseWorkerResponse(body: String): String {
+            val root = try { JSONObject(body) } catch (_: Exception) {
+                throw ModelException("پاسخ Worker Protector AI قابل خواندن نبود.")
+            }
+            val choices = root.optJSONArray("choices")?.optJSONObject(0)
+            val candidates = listOf(
+                choices?.optJSONObject("message")?.optString("content").orEmpty(),
+                choices?.optString("text").orEmpty(),
+                root.optString("response"), root.optString("text"),
+                root.optString("answer"), root.optString("content"),
+                root.optJSONObject("result")?.optString("response").orEmpty(),
+                root.optJSONObject("result")?.optString("text").orEmpty(),
+            )
+            return candidates.firstOrNull { it.isNotBlank() }?.trim()
+                ?: throw ModelException("Worker Protector AI پاسخ خالی برگرداند.")
+        }
+
         fun chatCompletionsUrl(endpoint: String): String {
             val clean = endpoint.trim().trimEnd('/')
-            require(clean.startsWith("https://") || clean.startsWith("http://127.0.0.1") || clean.startsWith("http://localhost")) {
-                "نشانی سرویس باید HTTPS باشد."
-            }
+            SafeUrl.validateHttps(clean, allowQuery = false, resolveDns = false)
             return if (clean.endsWith("/chat/completions")) clean else "$clean/chat/completions"
         }
 
-        fun requestBody(model: String, userText: String, memories: List<MemoryRecord>): String {
+        fun requestBody(model: String, userText: String, memories: List<MemoryRecord>, allowSensitiveMemories: Boolean = false): String {
             val memoryText = memories
-                .filter { it.status == MemoryStatus.ACTIVE && it.sensitivity != MemorySensitivity.SECRET }
+                .filter { it.status == MemoryStatus.ACTIVE && (it.sensitivity == MemorySensitivity.LOW || (allowSensitiveMemories && it.sensitivity == MemorySensitivity.SENSITIVE)) }
                 .joinToString("\n") { record ->
                     val label = when (record.kind) {
                         MemoryKind.CODE -> "حافظهٔ کد"

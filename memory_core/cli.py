@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -115,24 +116,38 @@ def build_parser() -> argparse.ArgumentParser:
     restore = subparsers.add_parser("restore", help="بازیابی حذف قابل بازیابی")
     restore.add_argument("memory_id")
 
-    export_json = subparsers.add_parser("export-json", help="خروجی ساخت‌یافتهٔ JSON")
+    export_json = subparsers.add_parser(
+        "export-json", help="خروجی ساخت‌یافتهٔ JSON با امضای کلید صریح"
+    )
     export_json.add_argument("path")
 
     export_md = subparsers.add_parser("export-markdown", help="خروجی انسانی Markdown")
     export_md.add_argument("path")
 
-    import_json = subparsers.add_parser("import-json", help="وارد کردن خروجی JSON در پایگاه خالی")
+    import_json = subparsers.add_parser(
+        "import-json", help="وارد کردن پشتیبان امضاشده در پایگاه خالی"
+    )
     import_json.add_argument("path")
 
     preview_import = subparsers.add_parser(
-        "preview-import", help="پیش‌نمایش تفاوت پشتیبان بدون تغییر حافظه"
+        "preview-import", help="پیش‌نمایش تفاوت پشتیبان امضاشده بدون تغییر حافظه"
     )
     preview_import.add_argument("path")
 
     merge_import = subparsers.add_parser(
-        "merge-import", help="ادغام پشتیبان بدون بازنویسی حافظهٔ فعلی"
+        "merge-import", help="ادغام پشتیبان امضاشده بدون بازنویسی حافظهٔ فعلی"
     )
     merge_import.add_argument("path")
+
+    # The signing key itself is read from an environment variable the
+    # user sets for this command; it is never stored in the database,
+    # the backup file or the command line.
+    for subparser in (export_json, import_json, preview_import, merge_import):
+        subparser.add_argument(
+            "--key-env",
+            default="PROTECTOR_MEMORY_EXPORT_KEY",
+            help="نام متغیر محیطی کلید امضای پشتیبان",
+        )
 
     explain = subparsers.add_parser("explain", help="توضیح منبع و دلیل ذخیرهٔ یک خاطره")
     explain.add_argument("memory_id")
@@ -144,6 +159,16 @@ def build_parser() -> argparse.ArgumentParser:
     auto.add_argument("state", choices=["on", "off"])
 
     return parser
+
+
+def _signing_key(args: argparse.Namespace) -> str:
+    key = os.environ.get(args.key_env, "")
+    if not key:
+        raise MemoryCoreError(
+            f"کلید امضای پشتیبان در متغیر محیطی {args.key_env} نیست؛ "
+            "خود کلید در پایگاه یا فایل پشتیبان ذخیره نمی‌شود."
+        )
+    return key
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -246,19 +271,31 @@ def main(argv: list[str] | None = None) -> int:
                 print("خاطره بازیابی و دوباره فعال شد.")
                 _print_memory(memory)
             elif args.command == "export-json":
-                output = core.export_json(args.path)
-                print(f"خروجی JSON ساخته شد: {output}")
+                output = core.export_json(args.path, signing_key=_signing_key(args))
+                print(f"خروجی JSON امضاشده ساخته شد: {output}")
             elif args.command == "export-markdown":
                 output = core.export_markdown(args.path)
                 print(f"خروجی Markdown ساخته شد: {output}")
             elif args.command == "import-json":
-                counts = core.import_json(args.path)
-                print("وارد کردن تمام شد.")
+                counts = core.import_json(args.path, signing_key=_signing_key(args))
+                print("وارد کردن تمام شد؛ خاطره‌های واردشده منتظر تأییدند.")
                 print(json.dumps(counts, ensure_ascii=False, indent=2))
             elif args.command == "preview-import":
-                print(json.dumps(core.preview_import_json(args.path), ensure_ascii=False, indent=2))
+                print(
+                    json.dumps(
+                        core.preview_import_json(args.path, signing_key=_signing_key(args)),
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
             elif args.command == "merge-import":
-                print(json.dumps(core.merge_import_json(args.path), ensure_ascii=False, indent=2))
+                print(
+                    json.dumps(
+                        core.merge_import_json(args.path, signing_key=_signing_key(args)),
+                        ensure_ascii=False,
+                        indent=2,
+                    )
+                )
             elif args.command == "explain":
                 print(json.dumps(core.explain_memory(args.memory_id), ensure_ascii=False, indent=2))
             elif args.command == "private-mode":

@@ -14,11 +14,14 @@ import java.io.File
 import java.util.Base64
 
 private class TestCipher : SecretCipher {
-    override fun encrypt(plainText: String): String =
-        "test:" + Base64.getEncoder().encodeToString(plainText.reversed().toByteArray(Charsets.UTF_8))
+    override fun encrypt(plainText: String, aad: String): String =
+        "test:" + aad.hashCode() + ":" + Base64.getEncoder().encodeToString(plainText.reversed().toByteArray(Charsets.UTF_8))
 
-    override fun decrypt(cipherText: String): String =
-        String(Base64.getDecoder().decode(cipherText.removePrefix("test:")), Charsets.UTF_8).reversed()
+    override fun decrypt(cipherText: String, aad: String): String {
+        val parts = cipherText.removePrefix("test:").split(':', limit = 2)
+        require(parts.size == 2 && parts[0].toInt() == aad.hashCode()) { "AAD mismatch" }
+        return String(Base64.getDecoder().decode(parts[1]), Charsets.UTF_8).reversed()
+    }
 }
 
 class SecretIntentTest {
@@ -36,7 +39,7 @@ class SecretIntentTest {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [37])
 class SecureVaultTest {
     @Before
     fun cleanState() {
@@ -89,7 +92,7 @@ class SecureVaultTest {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [37])
 class AgentMemoryTest {
     @Before
     fun cleanState() {
@@ -175,7 +178,7 @@ class AgentMemoryTest {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [37])
 class ResearchAndTokenUseTest {
     @Before
     fun cleanState() {

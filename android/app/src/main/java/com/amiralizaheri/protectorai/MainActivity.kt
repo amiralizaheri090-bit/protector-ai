@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.view.WindowManager
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
 import androidx.activity.ComponentActivity
@@ -71,7 +72,7 @@ fun sampleResponse(userText: String, privateMode: Boolean): String {
     val privacy = if (privateMode) {
         "حالت خصوصی روشنه و این پیام واسه حافظه ذخیره نمی‌شه."
     } else {
-        "Cloudflare Workers AI هنوز وصل نیست؛ Account ID و توکن خودت رو توی کارت امن تنظیمات مدل وارد کن."
+        "Worker Protector AI آماده است؛ فقط Secret خودت را در کارت امن تنظیمات مدل وارد کن."
     }
     return "پیامت رسید: «${userText.trim()}». $privacy"
 }
@@ -164,8 +165,9 @@ private fun ProtectorApp() {
             var providerNote = ""
             val answer = try {
                 if (config.isConfigured) {
-                    val modelAnswer = OpenAiCompatibleModelClient()
-                        .chatWithProvider(config, clean, memories)
+                    val modelAnswer = OpenAiCompatibleModelClient(
+                        credentialResolver = { provider -> modelSettings.credentialFor(provider) },
+                    ).chatWithProvider(config, clean, memories)
                     providerNote = "ارائه‌دهندهٔ مدل: ${modelAnswer.provider.persianName}؛ " +
                         "مدل: ${modelAnswer.model}؛ نتیجه: موفق" +
                         if (modelAnswer.usedFallback) " با ارائه‌دهندهٔ جایگزین." else "."
@@ -175,8 +177,10 @@ private fun ProtectorApp() {
                     sampleResponse(clean, wasPrivate)
                 }
             } catch (error: Exception) {
+                val modelError = error as? ModelException
                 providerNote = "ارائه‌دهندهٔ مدل: ${config.provider.persianName}؛ " +
-                    "مدل: ${config.effectiveModel}؛ نتیجه: خطا؛ ${error.message.orEmpty()}"
+                    "مدل: ${config.effectiveModel}؛ نتیجه: خطا؛ دسته: ${modelError?.category ?: "نامشخص"}" +
+                    (modelError?.statusCode?.let { "؛ کد: $it" } ?: "")
                 error.message ?: "اتصال به مدل کامل نشد."
             }
             if (!wasPrivate && providerNote.isNotBlank()) {
@@ -292,7 +296,7 @@ private fun ProtectorApp() {
         return
     }
     if (showQueue) {
-        QueueScreen(database) { showQueue = false }
+        QueueScreen(database, privateMode) { showQueue = false }
         return
     }
     if (showVault) {
@@ -842,6 +846,7 @@ private fun ModelSettingsScreen(
     onBack: () -> Unit,
     onStatus: (String) -> Unit,
 ) {
+    SecureWindowEffect()
     val initial = remember { settings.load() }
     var provider by remember { mutableStateOf(initial.provider) }
     var accountId by remember { mutableStateOf(initial.accountId) }
@@ -849,18 +854,25 @@ private fun ModelSettingsScreen(
     var model by remember {
         mutableStateOf(initial.model.ifBlank { ModelProviders.CLOUDFLARE_DEFAULT_MODEL })
     }
-    var apiKey by remember { mutableStateOf(initial.apiKey) }
+    var apiKey by remember { mutableStateOf("") }
     var fallbackEndpoint by remember { mutableStateOf(initial.fallbackEndpoint) }
     var fallbackModel by remember { mutableStateOf(initial.fallbackModel) }
-    var fallbackApiKey by remember { mutableStateOf(initial.fallbackApiKey) }
-    var geminiApiKey by remember { mutableStateOf(initial.geminiApiKey) }
+    var fallbackApiKey by remember { mutableStateOf("") }
+    var geminiApiKey by remember { mutableStateOf("") }
     var geminiModel by remember { mutableStateOf(initial.geminiModel) }
+    var workerEndpoint by remember { mutableStateOf(initial.workerEndpoint) }
+    var workerModel by remember { mutableStateOf(initial.workerModel) }
+    var workerSecret by remember { mutableStateOf("") }
+    var allowFallback by remember { mutableStateOf(initial.allowFallback) }
+    var allowSensitiveMemories by remember { mutableStateOf(initial.allowSensitiveMemories) }
+    var workerHostConfirmed by remember { mutableStateOf(false) }
     var localStatus by remember {
         mutableStateOf(
             when {
-                initial.isConfigured -> "مدل تنظیم شده؛ توکن فقط در حافظهٔ امن کوچک روی گوشی نگه داشته می‌شه."
+                initial.isConfigured -> "مدل تنظیم شده؛ مقدار کلیدها نمایش داده نمی‌شود و فقط هنگام ارسال، کلید لازم از حافظهٔ امن کوچک خوانده می‌شود."
+                provider == ModelProviderId.PROTECTOR_WORKER -> "Worker Protector AI پیش‌فرض و آماده است؛ نشانی و مدل پر شده‌اند و فقط Secret خودت را در کارت امن وارد کن."
                 provider == ModelProviderId.GOOGLE_GEMINI -> "Google AI Studio/Gemini با API key خودت فعال می‌شه."
-                else -> "Cloudflare Workers AI ارائه‌دهندهٔ اصلی رایگانه؛ Account ID و توکن خودت رو وارد کن."
+                else -> "Cloudflare Workers AI مستقیم با Account ID و توکن خودت فعال می‌شه."
             }
         )
     }
@@ -902,6 +914,28 @@ private fun ModelSettingsScreen(
             }
             Text(preset.status)
         }
+        Text("Worker Protector AI، ارائه‌دهندهٔ پیش‌فرض آماده")
+        Text("نشانی Worker و مدل از قبل پر شده‌اند. فقط Secret خودت را در کارت امن وارد کن؛ مستقیم در حافظهٔ امن کوچک ذخیره می‌شود و در چت، حافظهٔ معمولی، مدل، گزارش یا GitHub نمی‌آید.")
+        OutlinedTextField(
+            value = workerEndpoint, onValueChange = { workerEndpoint = it },
+            label = { Text("نشانی Worker Protector AI، از قبل پر شده") },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "نشانی Worker Protector AI، از قبل پر شده" },
+            singleLine = true,
+        )
+        OutlinedTextField(
+            value = workerModel, onValueChange = { workerModel = it },
+            label = { Text("مدل Worker Protector AI، از قبل پر شده") },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "مدل Worker Protector AI، از قبل پر شده" },
+            singleLine = true,
+        )
+        Text("کارت امن Secret مربوط به Worker Protector AI")
+        OutlinedTextField(
+            value = workerSecret, onValueChange = { workerSecret = it },
+            label = { Text("Secret مربوط به Worker Protector AI، محرمانه") },
+            visualTransformation = PasswordVisualTransformation(),
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "کارت امن Secret مربوط به Worker Protector AI" },
+            singleLine = true,
+        )
         run {
             Text(
                 "سهمیهٔ رایگان Cloudflare Workers AI روزانه ده هزار Neuron است؛ " +
@@ -955,40 +989,69 @@ private fun ModelSettingsScreen(
                 .semantics { contentDescription = "نام مدل Cloudflare" },
             singleLine = true,
         )
-        Text("OpenAI سازگار واسه fallback")
+        Text("API سفارشی سازگار با OpenAI واسه fallback")
         Text("اگه ارائه‌دهندهٔ اصلی خطا بده یا سهمیه‌ش تموم بشه، fallback خودکار انجام می‌شه.")
         OutlinedTextField(
             value = fallbackEndpoint,
             onValueChange = { fallbackEndpoint = it },
-            label = { Text("نشانی OpenAI سازگار") },
+            label = { Text("نشانی endpoint API سفارشی سازگار با OpenAI") },
             placeholder = { Text("https://.../v1") },
             modifier = Modifier
                 .fillMaxWidth()
-                .semantics { contentDescription = "نشانی OpenAI سازگار" },
+                .semantics { contentDescription = "نشانی endpoint API سفارشی سازگار با OpenAI" },
             singleLine = true,
         )
         OutlinedTextField(
             value = fallbackModel,
             onValueChange = { fallbackModel = it },
-            label = { Text("نام مدل OpenAI سازگار") },
+            label = { Text("نام مدل API سفارشی سازگار با OpenAI") },
             modifier = Modifier
                 .fillMaxWidth()
-                .semantics { contentDescription = "نام مدل OpenAI سازگار" },
+                .semantics { contentDescription = "نام مدل API سفارشی سازگار با OpenAI" },
             singleLine = true,
         )
         OutlinedTextField(
             value = fallbackApiKey,
             onValueChange = { fallbackApiKey = it },
-            label = { Text("کلید OpenAI سازگار، اختیاری و محرمانه") },
+            label = { Text("کلید API سفارشی سازگار با OpenAI، اختیاری و محرمانه، فقط در حافظهٔ امن کوچک") },
             visualTransformation = PasswordVisualTransformation(),
             modifier = Modifier
                 .fillMaxWidth()
-                .semantics { contentDescription = "کلید OpenAI سازگار، اختیاری و محرمانه" },
+                .semantics { contentDescription = "کلید API سفارشی سازگار با OpenAI، اختیاری و محرمانه، فقط در حافظهٔ امن کوچک" },
             singleLine = true,
         )
+        Text("اجازه‌های جدا")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("fallback خودکار به ارائه‌دهنده‌های دیگر")
+            Switch(
+                checked = allowFallback,
+                onCheckedChange = { allowFallback = it },
+                modifier = Modifier.semantics { contentDescription = "اجازهٔ fallback خودکار به ارائه‌دهنده‌های دیگر" },
+            )
+        }
+        Text("پیش‌فرض خاموش است؛ روشنش کنی، اگه ارائه‌دهندهٔ اصلی خطا بده پیام و حافظه‌های مجاز به ارائه‌دهندهٔ بعدی هم می‌رن.")
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("فرستادن خاطره‌های حساس فعال به مدل")
+            Switch(
+                checked = allowSensitiveMemories,
+                onCheckedChange = { allowSensitiveMemories = it },
+                modifier = Modifier.semantics { contentDescription = "اجازهٔ فرستادن خاطره‌های حساس فعال به مدل" },
+            )
+        }
+        Text("پیش‌فرض خاموش است؛ خاطرهٔ حساس و راز به مدل نمی‌رن.")
         Button(
             onClick = {
                 try {
+                    val workerHost = runCatching { java.net.URI(workerEndpoint.trim()).host.orEmpty().lowercase() }.getOrDefault("")
+                    val defaultWorkerHost = java.net.URI(ModelProviders.PROTECTOR_WORKER_ENDPOINT).host.orEmpty().lowercase()
+                    if (workerHost != defaultWorkerHost && !workerHostConfirmed) {
+                        workerHostConfirmed = true
+                        localStatus = "هشدار: میزبان Worker عوض شده و Secret به میزبان تازه فرستاده می‌شود. اگه مطمئنی، Secret همان میزبان را دوباره در کارت امن وارد کن و ذخیره را دوباره بزن."
+                        return@Button
+                    }
+                    if (workerHost != defaultWorkerHost) {
+                        require(workerSecret.isNotBlank()) { "واسه میزبان تازهٔ Worker، Secret همان میزبان را دوباره وارد کن." }
+                    }
                     val config = ModelConfig(
                         endpoint = endpoint,
                         model = model,
@@ -1000,25 +1063,38 @@ private fun ModelSettingsScreen(
                         fallbackApiKey = fallbackApiKey,
                         geminiApiKey = geminiApiKey,
                         geminiModel = geminiModel,
+                        workerEndpoint = workerEndpoint,
+                        workerModel = workerModel,
+                        workerSecret = workerSecret,
+                        configuredProviders = initial.configuredProviders,
+                        allowFallback = allowFallback,
+                        allowSensitiveMemories = allowSensitiveMemories,
                     )
-                    if (provider == ModelProviderId.CLOUDFLARE) {
+                    if (provider == ModelProviderId.PROTECTOR_WORKER) {
+                        OpenAiCompatibleModelClient.workerChatUrl(workerEndpoint)
+                        require(workerModel.isNotBlank()) { "مدل Worker Protector AI را وارد کن." }
+                        require(workerSecret.isNotBlank() || ModelProviderId.PROTECTOR_WORKER in initial.configuredProviders) {
+                            "Secret مربوط به Worker Protector AI را در کارت امن وارد کن."
+                        }
+                    } else if (provider == ModelProviderId.CLOUDFLARE) {
                         ModelProviders.cloudflareEndpoint(accountId)
-                        require(apiKey.isNotBlank()) {
+                        require(apiKey.isNotBlank() || ModelProviderId.CLOUDFLARE in initial.configuredProviders) {
                             "توکن Cloudflare رو توی کارت امن وارد کن."
                         }
                     } else if (provider == ModelProviderId.GOOGLE_GEMINI) {
-                        require(geminiApiKey.isNotBlank()) {
+                        require(geminiApiKey.isNotBlank() || ModelProviderId.GOOGLE_GEMINI in initial.configuredProviders) {
                             "API key گوگل AI Studio رو توی کارت امن وارد کن."
                         }
                     } else if (provider == ModelProviderId.CUSTOM) {
                         OpenAiCompatibleModelClient.chatCompletionsUrl(fallbackEndpoint)
-                        require(fallbackModel.isNotBlank()) { "نام مدل OpenAI سازگار رو وارد کن." }
+                        require(fallbackModel.isNotBlank()) { "نام مدل API سفارشی رو وارد کن." }
                     }
                     if (fallbackEndpoint.isNotBlank()) {
                         OpenAiCompatibleModelClient.chatCompletionsUrl(fallbackEndpoint)
                         require(fallbackModel.isNotBlank()) { "نام مدل جایگزین رو وارد کن." }
                     }
                     settings.save(config)
+                    apiKey = ""; fallbackApiKey = ""; geminiApiKey = ""; workerSecret = ""
                     localStatus = "تنظیمات مدل ذخیره شد؛ توکن در حافظهٔ امن کوچک ماند."
                     onStatus(localStatus)
                 } catch (error: Exception) {
@@ -1034,6 +1110,7 @@ private fun ModelSettingsScreen(
                 apiKey = ""
                 geminiApiKey = ""
                 fallbackApiKey = ""
+                workerSecret = ""
                 localStatus = "توکن و کلیدهای ذخیره‌شده حذف شدن."
                 onStatus(localStatus)
             },

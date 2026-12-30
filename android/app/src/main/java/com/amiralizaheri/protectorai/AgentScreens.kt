@@ -3,6 +3,7 @@ package com.amiralizaheri.protectorai
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.view.WindowManager
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -37,6 +38,16 @@ import androidx.compose.ui.unit.dp
 import java.text.DateFormat
 import java.util.Date
 import java.util.concurrent.Executors
+
+@Composable
+internal fun SecureWindowEffect() {
+    val context = LocalContext.current
+    androidx.compose.runtime.DisposableEffect(context) {
+        val window = (context as? android.app.Activity)?.window
+        window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        onDispose { window?.clearFlags(WindowManager.LayoutParams.FLAG_SECURE) }
+    }
+}
 
 @Composable
 internal fun ScreenColumn(content: @Composable () -> Unit) {
@@ -139,11 +150,15 @@ internal fun AgentScreen(
         ) { Text("اجرای ایجنت") }
         OutlinedButton(
             onClick = {
-                if (goal.isBlank()) status = "اول هدف را بنویس." else {
-                    val item = database.enqueue("تحویل از Chat به Code: ${goal.take(80)}", goal)
+                if (goal.isBlank()) status = "اول هدف را بنویس."
+                else if (privateMode) status = "حالت خصوصی روشنه؛ تحویل به Code و صف ماندگار انجام نشد."
+                else try {
+                    val item = database.enqueue("تحویل از Chat به Code: ${goal.take(80)}", goal, privateMode = false)
                     AgentWorkScheduler.enqueue(context)
                     status = "کار به Code تحویل و در صف ماندگار گذاشته شد؛ وضعیت: ${item.status}."
                     refresh++
+                } catch (error: Exception) {
+                    status = error.message ?: "تحویل به Code کامل نشد."
                 }
             },
             modifier = Modifier.semantics { contentDescription = "تحویل کار به Code و گذاشتن در صف" },
@@ -236,7 +251,8 @@ internal fun ResearchScreen(database: ProtectorDatabase, privateMode: Boolean, o
         }
         Button(
             onClick = {
-                prefs.edit().putString("research_endpoint", endpoint.trim()).apply()
+                try { SafeUrl.validateHttps(endpoint.trim(), allowQuery = true, resolveDns = false) } catch (error: Exception) { status = error.message ?: "نشانی پژوهش معتبر نیست."; return@Button }
+                if (!privateMode) prefs.edit().putString("research_endpoint", endpoint.trim()).apply()
                 status = "پژوهش در حال اجراست."
                 executor.execute {
                     val result = AgentEngine(context, database, endpoint.trim())
@@ -310,7 +326,7 @@ internal fun ExtensionsScreen(database: ProtectorDatabase, privateMode: Boolean,
             onClick = {
                 try {
                     val validation = ExtensionValidator.validate(type, name, endpoint, manifest)
-                    val saved = database.saveExtension(type, name.trim(), description.trim(), endpoint.trim(), manifest.trim())
+                    val saved = database.saveExtension(type, name.trim(), description.trim(), endpoint.trim(), manifest.trim(), privateMode)
                     if (!privateMode) {
                         database.addMemory(
                             "$type «${saved.name}» ثبت شد ولی هنوز فعال نیست. توضیح: ${saved.description}",
@@ -341,6 +357,7 @@ internal fun ExtensionsScreen(database: ProtectorDatabase, privateMode: Boolean,
                     text = { Text("فعال شود؟ کد دلخواه افزونه خودکار اجرا نمی‌شود؛ MCP فقط با فراخوانی تأییدشده کار می‌کند.") },
                     confirmButton = {
                         Button(onClick = {
+                            if (privateMode) { status = "حالت خصوصی روشنه؛ فعال‌سازی ذخیره نشد."; confirmEnable = false; return@Button }
                             database.setExtensionEnabled(extension.id, true)
                             database.recordApproval("فعال‌سازی افزونه", extension.name, "تأیید شد")
                             if (!privateMode) database.addMemory(
@@ -411,7 +428,7 @@ internal fun ExtensionsScreen(database: ProtectorDatabase, privateMode: Boolean,
 }
 
 @Composable
-internal fun QueueScreen(database: ProtectorDatabase, onBack: () -> Unit) {
+internal fun QueueScreen(database: ProtectorDatabase, privateMode: Boolean = false, onBack: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("agent-settings", Context.MODE_PRIVATE) }
     var title by remember { mutableStateOf("") }
@@ -449,7 +466,7 @@ internal fun QueueScreen(database: ProtectorDatabase, onBack: () -> Unit) {
         Button(
             onClick = {
                 try {
-                    val item = database.enqueue(title.ifBlank { payload.take(80) }, payload)
+                    val item = database.enqueue(title.ifBlank { payload.take(80) }, payload, privateMode)
                     AgentWorkScheduler.enqueue(context)
                     status = "کار در صف ماندگار گذاشته شد؛ وضعیت: ${item.status}."
                     refresh++
@@ -509,6 +526,7 @@ internal fun SecureEntryCard(
     var type by remember { mutableStateOf(suggestedType) }
     var secret by remember { mutableStateOf("") }
     var showSecret by remember { mutableStateOf(false) }
+    SecureWindowEffect()
     var localStatus by remember { mutableStateOf("مقدار مستقیم وارد حافظهٔ امن کوچک می‌شود و در چت یا حافظهٔ معمولی نمی‌آید.") }
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -595,6 +613,7 @@ internal fun SecureVaultScreen(onBack: () -> Unit) {
     var status by remember {
         mutableStateOf("حافظهٔ امن کوچک جدا از حافظهٔ معمولیه؛ مقدار راز نمایش داده نمی‌شود، به مدل نمی‌رود و فقط رمزنگاری‌شده با Android Keystore روی گوشی می‌ماند.")
     }
+    SecureWindowEffect()
     var refresh by remember { mutableStateOf(0) }
     val dateFormat = remember { DateFormat.getDateTimeInstance() }
 

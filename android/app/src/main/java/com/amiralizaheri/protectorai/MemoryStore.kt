@@ -72,7 +72,7 @@ object MemoryPolicy {
     }
 
     fun sensitivity(text: String): MemorySensitivity = when {
-        secretPatterns.any { it.containsMatchIn(text) } -> MemorySensitivity.SECRET
+        SecretRedactor.containsSecret(text) || secretPatterns.any { it.containsMatchIn(text) } -> MemorySensitivity.SECRET
         sensitiveWords.any { normalize(text).contains(normalize(it)) } -> MemorySensitivity.SENSITIVE
         else -> MemorySensitivity.LOW
     }
@@ -103,6 +103,11 @@ object MemoryPolicy {
 }
 
 class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector-ai.db", null, 2) {
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.setForeignKeyConstraintsEnabled(true)
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """CREATE TABLE messages(
@@ -285,7 +290,7 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
         .use { if (it.moveToFirst()) it.getInt(0) else 0 }
 
     fun addMemory(text: String, kind: MemoryKind, source: String, privateMode: Boolean): MemoryRecord? {
-        if (privateMode || MemoryPolicy.sensitivity(text) == MemorySensitivity.SECRET) return null
+        if (privateMode || MemoryPolicy.sensitivity(text) == MemorySensitivity.SECRET || MemoryPolicy.sensitivity(source) == MemorySensitivity.SECRET) return null
         val sensitivity = MemoryPolicy.sensitivity(text)
         val status = if (sensitivity == MemorySensitivity.SENSITIVE) MemoryStatus.PROPOSAL else MemoryStatus.ACTIVE
         val record = MemoryRecord(UUID.randomUUID().toString(), text, kind, status, sensitivity,
@@ -300,11 +305,13 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
         return record
     }
 
-    fun updateMemoryShape(id: String, folderId: String?, triggerWords: String, triggerOnly: Boolean): Boolean =
-        writableDatabase.update("memories", ContentValues().apply {
+    fun updateMemoryShape(id: String, folderId: String?, triggerWords: String, triggerOnly: Boolean): Boolean {
+        require(MemoryPolicy.sensitivity(triggerWords) != MemorySensitivity.SECRET) { "کلمهٔ فعال‌ساز نباید راز باشد." }
+        return writableDatabase.update("memories", ContentValues().apply {
             if (folderId == null) putNull("folder_id") else put("folder_id", folderId)
             put("trigger_words", triggerWords.trim()); put("trigger_only", if (triggerOnly) 1 else 0)
         }, "id=?", arrayOf(id)) == 1
+    }
 
     fun moveMemories(ids: Collection<String>, folderId: String?): Int =
         ids.count { id -> writableDatabase.update("memories", ContentValues().apply {
@@ -316,6 +323,7 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
     fun createFolder(name: String, colorName: String): MemoryFolder {
         val folder = MemoryFolder(UUID.randomUUID().toString(), name.trim(), colorName.trim(), System.currentTimeMillis())
         require(folder.name.isNotBlank()) { "نام پوشه خالیه." }
+        require(MemoryPolicy.sensitivity(folder.name + " " + folder.colorName) != MemorySensitivity.SECRET) { "نام پوشه نباید راز داشته باشد." }
         writableDatabase.insertOrThrow("memory_folders", null, ContentValues().apply {
             put("id", folder.id); put("name", folder.name); put("color_name", folder.colorName); put("created_at", folder.createdAt)
         })
@@ -334,6 +342,7 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
 
     fun addRelation(fromId: String, toId: String, relation: String): MemoryRelation {
         require(fromId != toId && relation.isNotBlank()) { "رابطه باید بین دو خاطرهٔ جدا و با نام روشن باشد." }
+        require(MemoryPolicy.sensitivity(relation) != MemorySensitivity.SECRET) { "نام رابطه نباید راز داشته باشد." }
         val record = MemoryRelation(UUID.randomUUID().toString(), fromId, toId, relation.trim(), System.currentTimeMillis())
         writableDatabase.insertOrThrow("memory_relations", null, ContentValues().apply {
             put("id", record.id); put("from_id", fromId); put("to_id", toId); put("relation", record.relation); put("created_at", record.createdAt)
@@ -359,9 +368,11 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
 
     fun startRun(mode: String, goal: String, privateMode: Boolean): AgentRunRecord {
         val now = System.currentTimeMillis()
-        val run = AgentRunRecord(UUID.randomUUID().toString(), mode, if (privateMode) "هدف خصوصی" else goal, "در حال اجرا", "", now, now)
+        val safeMode = SecretRedactor.redact(mode).take(80)
+        val safeGoal = if (privateMode) "هدف خصوصی" else SecretRedactor.redact(goal).take(4000)
+        val run = AgentRunRecord(UUID.randomUUID().toString(), safeMode, safeGoal, "در حال اجرا", "", now, now)
         if (!privateMode) writableDatabase.insertOrThrow("agent_runs", null, ContentValues().apply {
-            put("id", run.id); put("mode", mode); put("goal", goal); put("status", run.status); put("summary", ""); put("created_at", now); put("updated_at", now)
+            put("id", run.id); put("mode", safeMode); put("goal", safeGoal); put("status", run.status); put("summary", ""); put("created_at", now); put("updated_at", now)
         })
         return run
     }
@@ -369,7 +380,7 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
     fun finishRun(id: String, status: String, summary: String, privateMode: Boolean) {
         if (privateMode) return
         writableDatabase.update("agent_runs", ContentValues().apply {
-            put("status", status); put("summary", summary.take(4000)); put("updated_at", System.currentTimeMillis())
+            put("status", SecretRedactor.redact(status).take(120)); put("summary", SecretRedactor.redact(summary).take(4000)); put("updated_at", System.currentTimeMillis())
         }, "id=?", arrayOf(id))
     }
 
@@ -378,11 +389,11 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
     ).use { c -> buildList { while (c.moveToNext()) add(AgentRunRecord(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getLong(5), c.getLong(6))) } }
 
     fun addToolCard(runId: String, tool: String, title: String, detail: String, status: String, privateMode: Boolean): ToolCardRecord {
-        val card = ToolCardRecord(UUID.randomUUID().toString(), runId, tool, title, detail.take(8000), status, System.currentTimeMillis())
-        if (!privateMode && MemoryPolicy.sensitivity(detail) != MemorySensitivity.SECRET) {
+        val card = ToolCardRecord(UUID.randomUUID().toString(), runId, SecretRedactor.redact(tool).take(120), SecretRedactor.redact(title).take(500), SecretRedactor.redact(detail).take(8000), SecretRedactor.redact(status).take(120), System.currentTimeMillis())
+        if (!privateMode) {
             writableDatabase.insertOrThrow("tool_cards", null, ContentValues().apply {
-                put("id", card.id); put("run_id", runId); put("tool", tool); put("title", title)
-                put("detail", card.detail); put("status", status); put("created_at", card.createdAt)
+                put("id", card.id); put("run_id", runId); put("tool", card.tool); put("title", card.title)
+                put("detail", card.detail); put("status", card.status); put("created_at", card.createdAt)
             })
         }
         return card
@@ -393,8 +404,9 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
         "run_id=?", arrayOf(runId), null, null, "created_at ASC",
     ).use { c -> buildList { while (c.moveToNext()) add(ToolCardRecord(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getString(5), c.getLong(6))) } }
 
-    fun enqueue(title: String, payload: String): QueueRecord {
-        require(MemoryPolicy.sensitivity(payload) != MemorySensitivity.SECRET) { "کار دارای راز وارد صف نمی‌شود." }
+    fun enqueue(title: String, payload: String, privateMode: Boolean = false): QueueRecord {
+        require(!privateMode) { "در حالت خصوصی کار وارد صف ماندگار نمی‌شود." }
+        require(MemoryPolicy.sensitivity(title) != MemorySensitivity.SECRET && MemoryPolicy.sensitivity(payload) != MemorySensitivity.SECRET) { "کار دارای راز وارد صف نمی‌شود؛ راز فقط در حافظهٔ امن کوچک می‌ماند." }
         val now = System.currentTimeMillis()
         val item = QueueRecord(UUID.randomUUID().toString(), title, payload, "در صف", 0, now, now)
         writableDatabase.insertOrThrow("work_queue", null, ContentValues().apply {
@@ -418,8 +430,10 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
         }, "id=?", arrayOf(id))
     }
 
-    fun saveExtension(type: String, name: String, description: String, endpoint: String, manifest: String): ExtensionRecord {
-        require(MemoryPolicy.sensitivity(manifest) != MemorySensitivity.SECRET) { "مانیفست دارای راز ذخیره نمی‌شود؛ فقط مرجع حافظهٔ امن کوچک را بنویس." }
+    fun saveExtension(type: String, name: String, description: String, endpoint: String, manifest: String, privateMode: Boolean = false): ExtensionRecord {
+        require(!privateMode) { "در حالت خصوصی افزونه ذخیره نمی‌شود." }
+        require(listOf(type, name, description, endpoint, manifest).none { MemoryPolicy.sensitivity(it) == MemorySensitivity.SECRET }) { "افزونهٔ دارای راز ذخیره نمی‌شود؛ فقط مرجع حافظهٔ امن کوچک را بنویس." }
+        if (endpoint.isNotBlank()) SafeUrl.validateHttps(endpoint, allowQuery = false, resolveDns = false)
         val record = ExtensionRecord(UUID.randomUUID().toString(), type, name, description, endpoint, manifest, false, System.currentTimeMillis())
         writableDatabase.insertOrThrow("extensions", null, ContentValues().apply {
             put("id", record.id); put("type", type); put("name", name); put("description", description)
@@ -440,9 +454,10 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
 
     fun addResearchSource(runId: String, title: String, url: String, snippet: String, claimCheck: String, privateMode: Boolean) {
         if (privateMode) return
+        SafeUrl.validateHttps(url, allowQuery = true, resolveDns = false)
         writableDatabase.insertOrThrow("research_sources", null, ContentValues().apply {
-            put("id", UUID.randomUUID().toString()); put("run_id", runId); put("title", title); put("url", url)
-            put("snippet", snippet.take(4000)); put("claim_check", claimCheck); put("created_at", System.currentTimeMillis())
+            put("id", UUID.randomUUID().toString()); put("run_id", runId); put("title", SecretRedactor.redact(title).take(500)); put("url", url)
+            put("snippet", SecretRedactor.redact(snippet).take(4000)); put("claim_check", SecretRedactor.redact(claimCheck).take(1000)); put("created_at", System.currentTimeMillis())
         })
     }
 
@@ -452,6 +467,9 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
     ).use { c -> buildList { while (c.moveToNext()) add(ResearchSourceRecord(c.getString(0), c.getString(1), c.getString(2), c.getString(3), c.getString(4), c.getString(5), c.getLong(6))) } }
 
     fun addChange(path: String, beforeText: String?, afterText: String?, diff: String): ChangeRecord {
+        require(listOfNotNull(path, beforeText, afterText, diff).none { MemoryPolicy.sensitivity(it) == MemorySensitivity.SECRET }) {
+            "تغییر دارای راز در سابقهٔ diff ذخیره نمی‌شود."
+        }
         val record = ChangeRecord(UUID.randomUUID().toString(), path, beforeText, afterText, diff, "قابل برگشت", System.currentTimeMillis())
         writableDatabase.insertOrThrow("change_records", null, ContentValues().apply {
             put("id", record.id); put("path", path)
@@ -471,10 +489,9 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
     }
 
     fun recordApproval(action: String, detail: String, decision: String) {
-        if (MemoryPolicy.sensitivity(detail) == MemorySensitivity.SECRET) return
         writableDatabase.insertOrThrow("approvals", null, ContentValues().apply {
-            put("id", UUID.randomUUID().toString()); put("action", action); put("detail", detail.take(2000))
-            put("decision", decision); put("created_at", System.currentTimeMillis())
+            put("id", UUID.randomUUID().toString()); put("action", SecretRedactor.redact(action).take(200)); put("detail", SecretRedactor.redact(detail).take(2000))
+            put("decision", SecretRedactor.redact(decision).take(200)); put("created_at", System.currentTimeMillis())
         })
     }
 }

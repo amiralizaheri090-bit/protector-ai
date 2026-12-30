@@ -8,6 +8,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
 import java.security.KeyStore
+import java.security.MessageDigest
 import java.util.UUID
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -63,8 +64,8 @@ object SecretIntent {
 }
 
 interface SecretCipher {
-    fun encrypt(plainText: String): String
-    fun decrypt(cipherText: String): String
+    fun encrypt(plainText: String, aad: String = ""): String
+    fun decrypt(cipherText: String, aad: String = ""): String
 }
 
 class AndroidKeystoreSecretCipher(
@@ -82,29 +83,36 @@ class AndroidKeystoreSecretCipher(
                     .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
                     .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
                     .setKeySize(256)
+                    .setRandomizedEncryptionRequired(true)
                     .build()
             )
         }.generateKey()
     }
 
-    override fun encrypt(plainText: String): String {
+    override fun encrypt(plainText: String, aad: String): String {
+        require(plainText.toByteArray(Charsets.UTF_8).size <= 64_000) { "مقدار راز بیش از حد بزرگ است." }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        if (aad.isNotBlank()) cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
         val encrypted = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
+        val prefix = if (aad.isBlank()) "" else "v2:"
+        return prefix + Base64.encodeToString(cipher.iv, Base64.NO_WRAP) + ":" +
             Base64.encodeToString(encrypted, Base64.NO_WRAP)
     }
 
-    override fun decrypt(cipherText: String): String {
-        val parts = cipherText.split(':', limit = 2)
+    override fun decrypt(cipherText: String, aad: String): String {
+        val versioned = cipherText.startsWith("v2:")
+        require(!versioned || aad.isNotBlank()) { "دادهٔ حافظهٔ امن کوچک خوانا نیست." }
+        val payload = if (versioned) cipherText.removePrefix("v2:") else cipherText
+        val parts = payload.split(':', limit = 2)
         require(parts.size == 2) { "دادهٔ حافظهٔ امن کوچک خوانا نیست." }
+        val iv = Base64.decode(parts[0], Base64.NO_WRAP)
+        val encrypted = Base64.decode(parts[1], Base64.NO_WRAP)
+        require(iv.size == 12 && encrypted.size in 17..65_536) { "دادهٔ حافظهٔ امن کوچک خوانا نیست." }
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(
-            Cipher.DECRYPT_MODE,
-            secretKey(),
-            GCMParameterSpec(128, Base64.decode(parts[0], Base64.NO_WRAP)),
-        )
-        return String(cipher.doFinal(Base64.decode(parts[1], Base64.NO_WRAP)), Charsets.UTF_8)
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, iv))
+        if (versioned) cipher.updateAAD(aad.toByteArray(Charsets.UTF_8))
+        return String(cipher.doFinal(encrypted), Charsets.UTF_8)
     }
 }
 
@@ -112,6 +120,11 @@ class SecureVaultDatabase(
     context: Context,
     private val cipher: SecretCipher = AndroidKeystoreSecretCipher(),
 ) : SQLiteOpenHelper(context, "protector-secure-vault.db", null, 2) {
+
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        db.setForeignKeyConstraintsEnabled(true)
+    }
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -155,6 +168,12 @@ class SecureVaultDatabase(
         require(title.isNotBlank()) { "عنوان راز را بنویس." }
         require(type.isNotBlank()) { "نوع راز را بنویس." }
         require(secretValue.isNotBlank()) { "مقدار راز خالیه." }
+        require(listOf(title, type, service, username).none { MemoryPolicy.sensitivity(it) == MemorySensitivity.SECRET }) {
+            "عنوان و سرویس و نام کاربری نباید خود راز را داشته باشند."
+        }
+        require(title.length <= 200 && type.length <= 80 && service.length <= 200 && username.length <= 200) {
+            "فرادادهٔ راز بیش از حد بلند است."
+        }
         val now = System.currentTimeMillis()
         val entry = VaultEntryMetadata(
             UUID.randomUUID().toString(), title.trim(), type.trim(), now, now,
@@ -164,7 +183,7 @@ class SecureVaultDatabase(
             put("id", entry.id)
             put("title", entry.title)
             put("type", entry.type)
-            put("encrypted_value", cipher.encrypt(secretValue))
+            put("encrypted_value", cipher.encrypt(secretValue, aad(entry)))
             put("service", entry.service)
             put("username", entry.username)
             put("created_at", now)
@@ -202,12 +221,15 @@ class SecureVaultDatabase(
     fun useInternally(id: String, purpose: String, userApproved: Boolean): String {
         require(userApproved) { "استفاده از حافظهٔ امن کوچک تأیید تو را می‌خواد." }
         require(purpose.isNotBlank()) { "دلیل استفاده از راز روشن نیست." }
-        val encrypted = readableDatabase.query(
-            "vault_entries", arrayOf("encrypted_value"), "id=?", arrayOf(id), null, null, null,
-        ).use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
-            ?: throw IllegalArgumentException("این مورد در حافظهٔ امن کوچک پیدا نشد.")
-        audit(id, "استفادهٔ داخلی", purpose.take(300))
-        return cipher.decrypt(encrypted)
+        val row = readableDatabase.query(
+            "vault_entries", arrayOf("title", "type", "service", "username", "encrypted_value"), "id=?", arrayOf(id), null, null, null,
+        ).use { cursor ->
+            if (cursor.moveToFirst()) {
+                VaultEntryMetadata(id, cursor.getString(0), cursor.getString(1), 0, 0, cursor.getString(2).orEmpty(), cursor.getString(3).orEmpty()) to cursor.getString(4)
+            } else null
+        } ?: throw IllegalArgumentException("این مورد در حافظهٔ امن کوچک پیدا نشد.")
+        audit(id, "استفادهٔ داخلی", SecretRedactor.redact(purpose).take(300))
+        return cipher.decrypt(row.second, aad(row.first))
     }
 
     fun delete(id: String, userApproved: Boolean): Boolean {
@@ -233,10 +255,14 @@ class SecureVaultDatabase(
                     .put("created_at", cursor.getLong(5)).put("updated_at", cursor.getLong(6)))
             }
         }
+        val canonical = entries.toString()
+        val checksum = MessageDigest.getInstance("SHA-256").digest(canonical.toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
         return org.json.JSONObject()
             .put("format", "protector-small-memory-vault-encrypted-backup")
-            .put("version", 1)
+            .put("version", 2)
             .put("entries", entries)
+            .put("checksum_sha256", checksum)
             .toString(2)
     }
 
@@ -247,14 +273,30 @@ class SecureVaultDatabase(
             "قالب پشتیبان حافظهٔ امن کوچک درست نیست."
         }
         val entries = root.getJSONArray("entries")
+        require(entries.length() <= 1000) { "پشتیبان حافظهٔ امن کوچک بیش از حد بزرگ است." }
+        val expectedChecksum = root.optString("checksum_sha256")
+        require(expectedChecksum.matches(Regex("[0-9a-f]{64}"))) { "پشتیبان بدون کد بررسی یکپارچگی وارد نمی‌شود." }
+        val actualChecksum = MessageDigest.getInstance("SHA-256").digest(entries.toString().toByteArray(Charsets.UTF_8))
+            .joinToString("") { "%02x".format(it) }
+        require(MessageDigest.isEqual(expectedChecksum.toByteArray(), actualChecksum.toByteArray())) {
+            "پشتیبان حافظهٔ امن کوچک دست‌کاری شده یا خراب است."
+        }
         var imported = 0
         val db = writableDatabase
         db.beginTransaction()
         try {
             for (i in 0 until entries.length()) {
                 val item = entries.getJSONObject(i)
+                val metadata = VaultEntryMetadata(
+                    "", item.getString("title"), item.getString("type"), 0, 0,
+                    item.optString("service"), item.optString("username"),
+                )
+                require(listOf(metadata.title, metadata.type, metadata.service, metadata.username)
+                    .none { MemoryPolicy.sensitivity(it) == MemorySensitivity.SECRET }) {
+                    "فرادادهٔ پشتیبان نباید راز داشته باشد."
+                }
                 // اگر کلید Keystore این دستگاه نتواند رمزگشایی کند، پشتیبان وارد نمی‌شود.
-                cipher.decrypt(item.getString("encrypted_value"))
+                cipher.decrypt(item.getString("encrypted_value"), aad(metadata))
                 db.insertOrThrow("vault_entries", null, ContentValues().apply {
                     put("id", UUID.randomUUID().toString())
                     put("title", item.getString("title")); put("type", item.getString("type"))
@@ -283,12 +325,15 @@ class SecureVaultDatabase(
         }
     }
 
+    private fun aad(entry: VaultEntryMetadata): String =
+        listOf(entry.title, entry.type, entry.service, entry.username).joinToString("\u001f")
+
     private fun audit(entryId: String?, action: String, purpose: String) {
         writableDatabase.insertOrThrow("vault_audit", null, ContentValues().apply {
             put("id", UUID.randomUUID().toString())
             if (entryId == null) putNull("entry_id") else put("entry_id", entryId)
-            put("action", action)
-            put("purpose", purpose)
+            put("action", SecretRedactor.redact(action).take(120))
+            put("purpose", SecretRedactor.redact(purpose).take(300))
             put("created_at", System.currentTimeMillis())
         })
     }

@@ -1,0 +1,23 @@
+# نمونهٔ کانفیگ Wrangler برای Worker ‏Protector AI
+# این فایل نمونه است و deploy فعلی را تغییر نمی‌دهد.
+# پیش از deploy دستی: این فایل را با نام wrangler.toml کپی کن،
+# database_id دیتابیس موجود را از داشبورد Cloudflare بگذار
+# (دیتابیس تازه نساز)، و Secret را فقط با دستور زیر تنظیم کن:
+#   wrangler secret put PROTECTOR_API_KEY
+# هیچ Secret یا account id واقعی نباید داخل این فایل یا Git بیاید.
+
+name = "protector-ai"
+main = "src/index.js"
+compatibility_date = "2026-12-17"
+workers_dev = true
+
+# binding موجود D1؛ نام دیتابیس فعلی protector-ai-db است.
+# جدول rate limit با schema.sql یا خودکار در اولین درخواست ساخته می‌شود.
+[[d1_databases]]
+binding = "DB"
+database_name = "protector-ai-db"
+database_id = "REPLACE_WITH_EXISTING_D1_DATABASE_ID"
+
+# binding موجود Workers AI
+[ai]
+binding = "AI"

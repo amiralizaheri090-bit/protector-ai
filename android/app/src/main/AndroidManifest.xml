@@ -16,6 +16,7 @@
     </queries>
     <application
         android:allowBackup="false"
+        android:usesCleartextTraffic="false"
         android:label="Protector AI"
         android:supportsRtl="true"
         android:theme="@style/Theme.ProtectorAI">

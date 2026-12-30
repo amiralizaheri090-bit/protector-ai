@@ -5,6 +5,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
+import org.junit.Assert.fail
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -40,7 +41,7 @@ class MemoryPolicyTest {
 }
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [37])
 class ProtectorDatabaseTest {
     @Test
     fun privateModeStoresNothing() {
@@ -112,7 +113,7 @@ class ModelClientTest {
             MemoryRecord("3", "api_key=secret", MemoryKind.CODE, MemoryStatus.ACTIVE, MemorySensitivity.SECRET, "تست", 3),
         )
         val answer = client.chat(
-            ModelConfig("https://example.com/v1", "test-model", "test-key"),
+            ModelConfig(endpoint = "https://example.com/v1", model = "test-model", apiKey = "test-key", provider = ModelProviderId.CUSTOM),
             "وضعیت پروژه چیه؟",
             memories,
         )
@@ -136,53 +137,19 @@ class ModelClientTest {
 
 class LocalModelServerTest {
     @Test
-    fun realHttpTransportTalksToLocalFakeModelServer() {
-        val server = java.net.ServerSocket(0, 1, java.net.InetAddress.getByName("127.0.0.1"))
-        var received = ""
-        val thread = Thread {
-            server.accept().use { socket ->
-                val input = socket.getInputStream()
-                val buffer = ByteArray(65536)
-                var total = 0
-                while (!String(buffer, 0, total, Charsets.UTF_8).contains("\r\n\r\n")) {
-                    val read = input.read(buffer, total, buffer.size - total)
-                    if (read <= 0) break
-                    total += read
-                }
-                val header = String(buffer, 0, total, Charsets.UTF_8)
-                val contentLength = Regex("Content-Length: (\\d+)", RegexOption.IGNORE_CASE)
-                    .find(header)?.groupValues?.get(1)?.toInt() ?: 0
-                val bodyStart = header.indexOf("\r\n\r\n") + 4
-                while (total - bodyStart < contentLength) {
-                    val read = input.read(buffer, total, buffer.size - total)
-                    if (read <= 0) break
-                    total += read
-                }
-                received = String(buffer, 0, total, Charsets.UTF_8)
-                val responseBody = """{"choices":[{"message":{"content":"پاسخ سرور ساختگی محلی"}}]}"""
-                    .toByteArray(Charsets.UTF_8)
-                val responseHeader = "HTTP/1.1 200 OK\r\n" +
-                    "Content-Type: application/json; charset=utf-8\r\n" +
-                    "Content-Length: ${responseBody.size}\r\nConnection: close\r\n\r\n"
-                socket.getOutputStream().use { output ->
-                    output.write(responseHeader.toByteArray(Charsets.UTF_8))
-                    output.write(responseBody)
-                }
-            }
-        }
-        thread.start()
+    fun localHttpEndpointIsBlockedBeforeTransport() {
         try {
-            val answer = OpenAiCompatibleModelClient().chat(
-                ModelConfig("http://127.0.0.1:${server.localPort}/v1", "local-test-model"),
+            OpenAiCompatibleModelClient().chat(
+                ModelConfig(
+                    endpoint = "http://127.0.0.1:11434/v1",
+                    model = "local-test-model",
+                    provider = ModelProviderId.CUSTOM,
+                ),
                 "سلام",
                 emptyList(),
             )
-            thread.join(5000)
-            assertEquals("پاسخ سرور ساختگی محلی", answer)
-            assertTrue(received.contains("POST /v1/chat/completions"))
-            assertTrue(received.contains("local-test-model"))
-        } finally {
-            server.close()
+            fail("endpoint محلی HTTP باید رد شود")
+        } catch (_: IllegalArgumentException) {
         }
     }
 }

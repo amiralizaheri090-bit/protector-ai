@@ -81,6 +81,7 @@ class WorkspaceTools(
         }
         val file = resolve(relativePath)
         val before = if (file.exists()) file.readText(Charsets.UTF_8) else null
+        require(before == null || MemoryPolicy.sensitivity(before) != MemorySensitivity.SECRET) { "فایل فعلی راز دارد و تغییرش در diff ثبت نمی‌شود." }
         file.parentFile?.mkdirs()
         file.writeText(content, Charsets.UTF_8)
         val change = database.addChange(relativePath, before, content, DiffUtil.unified(relativePath, before, content))
@@ -99,6 +100,7 @@ class WorkspaceTools(
         val file = resolve(relativePath)
         require(file.exists() && file.isFile) { "فایل پیدا نشد." }
         val before = file.readText(Charsets.UTF_8)
+        require(MemoryPolicy.sensitivity(before) != MemorySensitivity.SECRET) { "فایل دارای راز با سابقهٔ diff حذف نمی‌شود." }
         require(file.delete()) { "حذف فایل کامل نشد." }
         val change = database.addChange(relativePath, before, null, DiffUtil.unified(relativePath, before, null))
         database.recordApproval("حذف فایل", relativePath, "تأیید شد")
@@ -112,7 +114,7 @@ class WorkspaceTools(
             runCatching {
                 file.readLines(Charsets.UTF_8).forEachIndexed { index, line ->
                     if (MemoryPolicy.normalize(line).contains(needle)) {
-                        hits += "${file.relativeTo(root).path}:${index + 1}: ${line.trim().take(240)}"
+                        hits += "${file.relativeTo(root).path}:${index + 1}: ${SecretRedactor.redact(line.trim()).take(240)}"
                     }
                 }
             }
@@ -145,7 +147,7 @@ class WorkspaceTools(
             .joinToString("") { "%02x".format(it) }.take(12)
         val snapshotFile = resolve(".protector/snapshots/$id.txt")
         snapshotFile.parentFile?.mkdirs()
-        snapshotFile.writeText("برچسب: $label\n$manifest", Charsets.UTF_8)
+        snapshotFile.writeText("برچسب: ${SecretRedactor.redact(label)}\n$manifest", Charsets.UTF_8)
         return "نقطهٔ برگشت داخلی ساخته شد: $id\n$manifest"
     }
 
@@ -186,6 +188,7 @@ class ResearchClient(
         val url = if (endpoint.contains("{query}")) {
             endpoint.replace("{query}", URLEncoder.encode(query, "UTF-8"))
         } else endpoint + URLEncoder.encode(query, "UTF-8")
+        SafeUrl.validateHttps(url, allowQuery = true, resolveDns = false)
         val html = fetch(url)
         val hits = parseSearchHtml(html).take(if (deep) 8 else 5)
         if (!deep) return hits
@@ -226,7 +229,7 @@ class ResearchClient(
                     url = cleanDuckUrl(decodeHtml(match.groupValues[1])),
                     snippet = snippets.getOrNull(index).orEmpty(),
                 )
-            }.filter { it.title.isNotBlank() && it.url.startsWith("http") }.toList()
+            }.filter { hit -> hit.title.isNotBlank() && runCatching { SafeUrl.validateHttps(hit.url, allowQuery = true, resolveDns = false) }.isSuccess }.toList()
         }
 
         fun htmlToText(html: String): String = decodeHtml(
@@ -246,21 +249,41 @@ class ResearchClient(
         }
 
         fun fetchText(url: String): String {
-            require(url.startsWith("https://") || url.startsWith("http://127.0.0.1") || url.startsWith("http://localhost")) {
-                "نشانی پژوهش باید HTTPS باشد."
+            var current = SafeUrl.validateHttps(url, allowQuery = true, resolveDns = true)
+            repeat(6) { redirectCount ->
+                val connection = current.toURL().openConnection() as HttpURLConnection
+                connection.instanceFollowRedirects = false
+                connection.connectTimeout = 20_000
+                connection.readTimeout = 45_000
+                connection.setRequestProperty("User-Agent", "ProtectorAI/0.2")
+                try {
+                    val status = connection.responseCode
+                    if (status in 300..399) {
+                        val location = connection.getHeaderField("Location")
+                            ?: throw IllegalStateException("redirect پژوهش مقصد ندارد.")
+                        require(redirectCount < 5) { "redirect پژوهش بیش از حد شد." }
+                        current = SafeUrl.validateRedirect(current, location, allowQuery = true)
+                        return@repeat
+                    }
+                    val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                    val body = stream?.use { input ->
+                        val buffer = ByteArray(8192)
+                        val out = java.io.ByteArrayOutputStream()
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            require(out.size() + read <= 2_000_000) { "پاسخ پژوهش بیش از حد بزرگ است." }
+                            out.write(buffer, 0, read)
+                        }
+                        out.toString(Charsets.UTF_8.name())
+                    }.orEmpty()
+                    if (status !in 200..299) throw IllegalStateException("سرویس پژوهش خطا داد: $status")
+                    return body
+                } finally {
+                    connection.disconnect()
+                }
             }
-            val connection = URL(url).openConnection() as HttpURLConnection
-            connection.connectTimeout = 20_000
-            connection.readTimeout = 45_000
-            connection.setRequestProperty("User-Agent", "ProtectorAI/0.2")
-            val status = connection.responseCode
-            val stream = if (status in 200..299) connection.inputStream else connection.errorStream
-            val body = stream?.let {
-                BufferedReader(InputStreamReader(it, Charsets.UTF_8)).use { reader -> reader.readText() }
-            }.orEmpty()
-            connection.disconnect()
-            if (status !in 200..299) throw IllegalStateException("سرویس پژوهش خطا داد: $status")
-            return body.take(2_000_000)
+            throw IllegalStateException("redirect پژوهش بیش از حد شد.")
         }
     }
 }
@@ -269,19 +292,21 @@ object ExtensionValidator {
     fun validate(type: String, name: String, endpoint: String, manifest: String): String {
         require(type in setOf("مهارت", "افزونه", "MCP")) { "نوع باید مهارت، افزونه یا MCP باشد." }
         require(name.isNotBlank()) { "نام افزونه خالیه." }
-        require(MemoryPolicy.sensitivity(manifest) != MemorySensitivity.SECRET) {
-            "مانیفست نباید راز داشته باشد؛ فقط مرجع حافظهٔ امن کوچک را بنویس."
+        require(listOf(name, endpoint, manifest).none { MemoryPolicy.sensitivity(it) == MemorySensitivity.SECRET }) {
+            "افزونه نباید راز داشته باشد؛ فقط مرجع حافظهٔ امن کوچک را بنویس."
         }
-        if (type == "MCP") {
-            require(endpoint.startsWith("https://") || endpoint.startsWith("http://127.0.0.1") || endpoint.startsWith("http://localhost")) {
-                "نشانی MCP باید HTTPS باشد."
-            }
-        }
+        if (endpoint.isNotBlank()) SafeUrl.validateHttps(endpoint, allowQuery = false, resolveDns = false)
+        if (type == "MCP") require(endpoint.isNotBlank()) { "نشانی MCP لازم است." }
         if (manifest.isNotBlank()) {
             val parsed = runCatching { JSONObject(manifest) }.getOrNull()
                 ?: throw IllegalArgumentException("مانیفست باید JSON معتبر باشد.")
-            val forbidden = listOf("command", "exec", "shell", "script")
-            require(forbidden.none { parsed.has(it) }) {
+            val forbidden = setOf("command", "exec", "shell", "script")
+            fun hasForbidden(value: Any?): Boolean = when (value) {
+                is JSONObject -> value.keys().asSequence().any { key -> key.lowercase() in forbidden || hasForbidden(value.opt(key)) }
+                is JSONArray -> (0 until value.length()).any { hasForbidden(value.opt(it)) }
+                else -> false
+            }
+            require(!hasForbidden(parsed)) {
                 "اجرای کد دلخواه افزونه خودکار مجاز نیست؛ فرمان اجرایی را از مانیفست حذف کن."
             }
         }
@@ -303,20 +328,19 @@ class McpHttpClient(
 
     fun callTool(endpoint: String, toolName: String, argumentsJson: String, approved: Boolean): String {
         require(approved) { "فراخوانی ابزار MCP تأیید تو را می‌خواد." }
+        require(MemoryPolicy.sensitivity(argumentsJson) != MemorySensitivity.SECRET) { "آرگومان MCP نباید راز داشته باشد؛ فقط مرجع حافظهٔ امن کوچک را بفرست." }
         val arguments = if (argumentsJson.isBlank()) JSONObject() else JSONObject(argumentsJson)
         return call(endpoint, "tools/call", JSONObject().put("name", toolName).put("arguments", arguments))
     }
 
     private fun call(endpoint: String, method: String, params: JSONObject): String {
-        require(endpoint.startsWith("https://") || endpoint.startsWith("http://127.0.0.1") || endpoint.startsWith("http://localhost")) {
-            "نشانی MCP باید HTTPS باشد."
-        }
+        SafeUrl.validateHttps(endpoint, allowQuery = false, resolveDns = false)
         val body = JSONObject()
             .put("jsonrpc", "2.0").put("id", 1).put("method", method).put("params", params).toString()
         val result = post(endpoint, body)
         if (result.status !in 200..299) throw IllegalStateException("MCP خطا داد: ${result.status}")
         val root = JSONObject(result.body)
-        root.optJSONObject("error")?.let { throw IllegalStateException("MCP خطا داد: ${it.optString("message")}") }
+        root.optJSONObject("error")?.let { throw IllegalStateException("MCP خطا داد؛ متن خطای سرور ذخیره نمی‌شود.") }
         return root.optJSONObject("result")?.toString(2) ?: root.toString(2)
     }
 }
@@ -329,6 +353,13 @@ class AgentEngine(
     val workspace = WorkspaceTools(context, database)
 
     fun run(mode: String, goal: String, privateMode: Boolean, approved: Boolean = false): AgentResult {
+        if (MemoryPolicy.sensitivity(goal) == MemorySensitivity.SECRET) {
+            val run = database.startRun(mode, goal, privateMode)
+            val message = "هدف دارای راز بود؛ اجرا و ذخیره نشد. راز را فقط در کارت امن حافظهٔ امن کوچک وارد کن."
+            val card = database.addToolCard(run.id, "امنیت", "رد هدف دارای راز", message, "ناموفق", privateMode)
+            database.finishRun(run.id, "ناموفق", message, privateMode)
+            return AgentResult(run.id, message, listOf(card))
+        }
         val run = database.startRun(mode, goal, privateMode)
         val cards = mutableListOf<ToolCardRecord>()
         fun card(tool: String, title: String, detail: String, status: String = "موفق") {
@@ -400,7 +431,8 @@ class AgentEngine(
                 }
                 clean.startsWith("زیرایجنت:") -> {
                     val subGoal = clean.removePrefix("زیرایجنت:").trim()
-                    val item = database.enqueue("زیرایجنت: ${subGoal.take(80)}", subGoal)
+                    require(!privateMode) { "در حالت خصوصی زیرایجنت وارد صف ماندگار نمی‌شود." }
+                    val item = database.enqueue("زیرایجنت: ${subGoal.take(80)}", subGoal, privateMode = false)
                     answer = "زیرایجنت در صف ماندگار گذاشته شد و وضعیتش «${item.status}» است. اجرای موازی واقعی روی گوشی انجام نمی‌شود؛ صف به ترتیب اجرا می‌شود."
                     card("زیرایجنت", item.title, answer)
                 }
@@ -430,7 +462,7 @@ class AgentEngine(
             }
             AgentResult(run.id, answer, cards, approval)
         } catch (error: Exception) {
-            val message = error.message ?: "اجرای ایجنت کامل نشد."
+            val message = SecretRedactor.redact(error.message ?: "اجرای ایجنت کامل نشد.")
             card("خطا", "اجرای ایجنت", message, "ناموفق")
             database.finishRun(run.id, "ناموفق", message, privateMode)
             AgentResult(run.id, message, cards)
@@ -438,6 +470,7 @@ class AgentEngine(
     }
 
     fun processNextQueued(privateMode: Boolean = false): String {
+        if (privateMode) return "حالت خصوصی روشنه؛ صف ماندگار اجرا یا تغییر داده نشد."
         val item = database.nextQueued() ?: return "صف خالیه."
         database.updateQueue(item.id, "در حال اجرا", incrementAttempt = true)
         val result = run("Code", item.payload, privateMode, approved = false)
