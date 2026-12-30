@@ -59,7 +59,70 @@ data class StoreDecision(
     val storedMessage: Boolean,
     val memory: MemoryRecord?,
     val message: String,
+    val userMessageId: String? = null,
+    val assistantMessageId: String? = null,
+    val createdAt: Long = System.currentTimeMillis(),
 )
+
+enum class ResponseRating { GOOD, BAD }
+
+data class ResponseFeedback(
+    val responseKey: String,
+    val rating: ResponseRating,
+    val createdAt: Long,
+    val updatedAt: Long,
+)
+
+data class ResponseTextBlock(val title: String, val text: String)
+
+object ResponseTextBlocks {
+    fun extract(response: String): List<ResponseTextBlock> {
+        val blocks = mutableListOf<ResponseTextBlock>()
+        Regex("(?s)```(?:[^\n`]*)\n(.*?)```").findAll(response).forEach {
+            val text = it.groupValues[1].trim()
+            if (text.isNotBlank()) blocks += ResponseTextBlock("متن پیام", text)
+        }
+        val lines = response.lines()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i].trim()
+            val title = when {
+                line.startsWith("متن پیام") -> "متن پیام"
+                line.startsWith("متن:") -> "متن"
+                else -> null
+            }
+            if (title != null) {
+                val inline = line.substringAfter(':', "").trim().trim('«', '»', '"')
+                val collected = mutableListOf<String>()
+                if (inline.isNotBlank() && inline != title) collected += inline
+                i++
+                while (i < lines.size && lines[i].isNotBlank()) {
+                    collected += lines[i].trim().trim('«', '»', '"')
+                    i++
+                }
+                val text = collected.joinToString("\n").trim()
+                if (text.isNotBlank() && blocks.none { it.text == text }) {
+                    blocks += ResponseTextBlock(title, text)
+                }
+                continue
+            }
+            if (line.startsWith(">")) {
+                val collected = mutableListOf<String>()
+                while (i < lines.size && lines[i].trim().startsWith(">")) {
+                    collected += lines[i].trim().removePrefix(">").trim()
+                    i++
+                }
+                val text = collected.joinToString("\n").trim()
+                if (text.isNotBlank() && blocks.none { it.text == text }) {
+                    blocks += ResponseTextBlock("متن پیام", text)
+                }
+                continue
+            }
+            i++
+        }
+        return blocks
+    }
+}
 
 object MemoryPolicy {
     private val secretPatterns = listOf(
@@ -123,7 +186,7 @@ object MemoryPolicy {
     }
 }
 
-class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector-ai.db", null, 3) {
+class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector-ai.db", null, 4) {
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
         db.setForeignKeyConstraintsEnabled(true)
@@ -144,7 +207,16 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
         db.execSQL("CREATE INDEX memories_status_idx ON memories(status, created_at DESC)")
         db.execSQL("CREATE INDEX memories_normalized_idx ON memories(normalized)")
         createAgentSchema(db)
+        createFeedbackSchema(db)
         addMemoryShapeColumns(db)
+    }
+
+    private fun createFeedbackSchema(db: SQLiteDatabase) {
+        db.execSQL(
+            """CREATE TABLE IF NOT EXISTS response_feedback(
+                response_key TEXT PRIMARY KEY, rating TEXT NOT NULL,
+                created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"""
+        )
     }
 
     private fun addMemoryShapeColumns(db: SQLiteDatabase) {
@@ -186,10 +258,17 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
         if (oldVersion < 3) {
             createAgentSchema(db)
         }
+        if (oldVersion < 4) {
+            createFeedbackSchema(db)
+        }
     }
 
     fun recordExchange(userText: String, assistantText: String, privateMode: Boolean): StoreDecision {
-        if (privateMode) return StoreDecision(false, null, "حالت خصوصی روشنه؛ هیچ پیامی ذخیره نشد.")
+        if (privateMode) return StoreDecision(
+            false, null, "حالت خصوصی روشنه؛ هیچ پیامی ذخیره نشد.",
+            userMessageId = UUID.randomUUID().toString(),
+            assistantMessageId = UUID.randomUUID().toString(),
+        )
         val sensitivity = MemoryPolicy.sensitivity(userText)
         if (sensitivity == MemorySensitivity.SECRET) {
             return StoreDecision(false, null, "متن دارای رمز یا کلید بود؛ واسه امنیت ذخیره نشد.")
@@ -197,10 +276,10 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
         val db = writableDatabase
         db.beginTransaction()
         try {
-            insertMessage(db, "user", userText)
-            if (MemoryPolicy.sensitivity(assistantText) != MemorySensitivity.SECRET) {
+            val userMessageId = insertMessage(db, "user", userText)
+            val assistantMessageId = if (MemoryPolicy.sensitivity(assistantText) != MemorySensitivity.SECRET) {
                 insertMessage(db, "assistant", assistantText)
-            }
+            } else UUID.randomUUID().toString()
             val candidate = MemoryPolicy.candidate(userText)
             val memory = candidate?.let {
                 val status = if (sensitivity == MemorySensitivity.SENSITIVE) {
@@ -240,18 +319,49 @@ class ProtectorDatabase(context: Context) : SQLiteOpenHelper(context, "protector
                 memory != null -> "پیام و خاطرهٔ کم‌خطر ذخیره شدن."
                 else -> "پیام ذخیره شد."
             }
-            return StoreDecision(true, memory, message)
+            return StoreDecision(true, memory, message, userMessageId, assistantMessageId)
         } finally {
             db.endTransaction()
         }
     }
 
-    private fun insertMessage(db: SQLiteDatabase, role: String, text: String) {
+    private fun insertMessage(db: SQLiteDatabase, role: String, text: String): String {
+        val id = UUID.randomUUID().toString()
         db.insertOrThrow("messages", null, ContentValues().apply {
-            put("id", UUID.randomUUID().toString()); put("role", role); put("text", text)
+            put("id", id); put("role", role); put("text", text)
             put("normalized", MemoryPolicy.normalize(text)); put("created_at", System.currentTimeMillis())
         })
+        return id
     }
+
+    fun saveResponseFeedback(responseKey: String, rating: ResponseRating): ResponseFeedback {
+        require(responseKey.isNotBlank()) { "شناسهٔ پاسخ خالی است." }
+        val now = System.currentTimeMillis()
+        val existing = responseFeedback(responseKey)
+        val values = ContentValues().apply {
+            put("response_key", responseKey)
+            put("rating", rating.name)
+            put("created_at", existing?.createdAt ?: now)
+            put("updated_at", now)
+        }
+        writableDatabase.insertWithOnConflict(
+            "response_feedback", null, values, SQLiteDatabase.CONFLICT_REPLACE,
+        )
+        return responseFeedback(responseKey)?.also {
+            check(it.rating == rating) { "بازخورد ذخیره و راستی‌آزمایی نشد." }
+        } ?: error("بازخورد ذخیره و راستی‌آزمایی نشد.")
+    }
+
+    fun responseFeedback(responseKey: String): ResponseFeedback? =
+        readableDatabase.query(
+            "response_feedback", arrayOf("response_key", "rating", "created_at", "updated_at"),
+            "response_key=?", arrayOf(responseKey), null, null, null,
+        ).use { cursor ->
+            if (!cursor.moveToFirst()) null else ResponseFeedback(
+                cursor.getString(0), ResponseRating.valueOf(cursor.getString(1)),
+                cursor.getLong(2), cursor.getLong(3),
+            )
+        }
 
     fun memories(status: MemoryStatus, query: String = ""): List<MemoryRecord> {
         val normalizedQuery = MemoryPolicy.normalize(query)

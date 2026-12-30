@@ -63,6 +63,7 @@ internal fun UnifiedSettingsScreen(
     privateMode: Boolean,
     updateInfo: UpdateInfo?,
     onCheckUpdateNow: () -> Unit,
+    onInstallUpdate: (UpdateInfo) -> Unit,
     onOpenModel: () -> Unit,
     onOpenMemory: () -> Unit,
     onOpenExtensions: () -> Unit,
@@ -233,6 +234,7 @@ internal fun UnifiedSettingsScreen(
                     updateInfo = updateInfo,
                     onSave = { next, message -> saveSettings(next, message) },
                     onCheckUpdateNow = onCheckUpdateNow,
+                    onInstallUpdate = onInstallUpdate,
                     onStatus = { status = it },
                 )
             }
@@ -675,6 +677,7 @@ private fun UpdateSettingsSection(
     updateInfo: UpdateInfo?,
     onSave: (AppSettingsState, String) -> Unit,
     onCheckUpdateNow: () -> Unit,
+    onInstallUpdate: (UpdateInfo) -> Unit,
     onStatus: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -737,23 +740,17 @@ private fun UpdateSettingsSection(
     if (updateInfo != null) {
         Text("نسخهٔ تازهٔ ${updateInfo.versionName} آماده است.")
         if (updateInfo.notes.isNotBlank()) Text(updateInfo.notes)
-        if (updateInfo.sha256.isNotBlank()) Text("کد بررسی APK در فایل مشخصات هست؛ پیش از نصب با منبع رسمی مقایسه کن.")
+        if (updateInfo.sha256.isNotBlank()) Text("اپ خودش APK را دانلود می‌کند و کد بررسی، نسخه و امضا را پیش از نصب بررسی می‌کند.")
         Button(
             onClick = {
-                try {
-                    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(updateInfo.apkUrl))
-                    context.startActivity(intent)
-                    onStatus("نشانی دانلود نسخهٔ تازه باز شد؛ نصب فقط با تأیید تو و اجازهٔ اندروید انجام می‌شود.")
-                } catch (error: Exception) {
-                    onStatus(error.message ?: "باز کردن نشانی به‌روزرسانی کامل نشد.")
-                }
+                onInstallUpdate(updateInfo)
             },
             modifier = Modifier.fillMaxWidth().semantics {
                 contentDescription = "دانلود و نصب نسخهٔ تازهٔ ${updateInfo.versionName}"
             },
         ) { Text("دانلود و نصب نسخهٔ تازه") }
     }
-    Text("اپ خودش نصب بی‌اجازه انجام نمی‌دهد؛ دانلود و نصب با تأیید تو و صفحهٔ نصب اندروید است.")
+    Text("اپ خودش دانلود و بررسی می‌کند؛ نصب نهایی فقط با تأیید تو در صفحهٔ نصب اندروید انجام می‌شود.")
 }
 
 @Composable

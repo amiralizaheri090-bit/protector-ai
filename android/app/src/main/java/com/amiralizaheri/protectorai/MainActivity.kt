@@ -69,11 +69,13 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 /** Control order requested for the screen after an assistant response. */
 val responseControlOrder = listOf(
     "کپی",
+    "پاسخ خوب",
+    "پاسخ بد",
+    "خواندن با صدای بلند",
     "اشتراک‌گذاری",
     "گزینه‌های بیشتر",
-    "خواندن با صدای بلند",
+    "گفتار به نوشتار",
     "کادر ویرایش پیام",
-    "دیکتیشن",
     "شروع چت صوتی زنده",
 )
 
@@ -111,6 +113,7 @@ private fun ProtectorApp() {
     var settingsInitialSection by remember { mutableStateOf(SettingsSection.APPEARANCE) }
     var updateInfo by remember { mutableStateOf<UpdateInfo?>(null) }
     var showUpdateDialog by remember { mutableStateOf(false) }
+    var pendingInstallUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
     var showMemory by remember { mutableStateOf(false) }
     var showModelSettings by remember { mutableStateOf(false) }
     var showAgent by remember { mutableStateOf(false) }
@@ -126,6 +129,10 @@ private fun ProtectorApp() {
     val executor = remember { Executors.newSingleThreadExecutor() }
     DisposableEffect(executor) { onDispose { executor.shutdownNow() } }
     var showMore by remember { mutableStateOf(false) }
+    var lastUserText by remember { mutableStateOf("") }
+    var responseKey by remember { mutableStateOf<String?>(null) }
+    var responseCreatedAt by remember { mutableStateOf<Long?>(null) }
+    var responseFeedback by remember { mutableStateOf<ResponseRating?>(null) }
     var liveVoice by remember { mutableStateOf(false) }
     var tts by remember { mutableStateOf<TextToSpeech?>(null) }
 
@@ -156,7 +163,7 @@ private fun ProtectorApp() {
     fun send(text: String = draft) {
         val clean = text.trim()
         if (clean.isEmpty()) {
-            status = "اول یه پیام بنویس یا با دیکتیشن بگو."
+            status = "اول یه پیام بنویس یا با گفتار به نوشتار بگو."
             return
         }
         if (SecretIntent.shouldOpenSecureCard(clean)) {
@@ -170,6 +177,7 @@ private fun ProtectorApp() {
             return
         }
         draft = ""
+        lastUserText = clean
         sending = true
         status = "درخواست به مدل فرستاده شد؛ منتظر پاسخم."
         val wasPrivate = privateMode || !appSettings.automaticMemory
@@ -203,6 +211,9 @@ private fun ProtectorApp() {
             val decision = database.recordExchange(clean, answer, wasPrivate)
             (context as? Activity)?.runOnUiThread {
                 response = answer
+                responseKey = decision.assistantMessageId
+                responseCreatedAt = decision.createdAt
+                responseFeedback = decision.assistantMessageId?.let { database.responseFeedback(it)?.rating }
                 sending = false
                 status = if (config.isConfigured) {
                     "پاسخ مدل آماده شد. ${decision.message}"
@@ -227,13 +238,13 @@ private fun ProtectorApp() {
                     send(spoken)
                 } else {
                     draft = spoken
-                    status = "دیکتیشن انجام شد و متن داخل کادر ویرایش پیام آمد."
+                    status = "گفتار به نوشتار انجام شد و متن داخل کادر ویرایش پیام آمد."
                 }
             } else {
-                status = "از دیکتیشن متنی برنگشت."
+                status = "از گفتار به نوشتار متنی برنگشت."
             }
         } else {
-            status = "دیکتیشن لغو شد یا کامل نشد."
+            status = "گفتار به نوشتار لغو شد یا کامل نشد."
         }
     }
 
@@ -247,15 +258,15 @@ private fun ProtectorApp() {
             putExtra(RecognizerIntent.EXTRA_LANGUAGE, "fa-IR")
             putExtra(
                 RecognizerIntent.EXTRA_PROMPT,
-                if (live) "چت صوتی زنده؛ حرف بزن" else "دیکتیشن فارسی؛ حرف بزن",
+                if (live) "چت صوتی زنده؛ حرف بزن" else "گفتار به نوشتار فارسی؛ حرف بزن",
             )
         }
         try {
             speechLauncher.launch(intent)
-            status = if (live) "چت صوتی زنده شروع شد." else "دیکتیشن فارسی شروع شد."
+            status = if (live) "چت صوتی زنده شروع شد." else "گفتار به نوشتار فارسی شروع شد."
         } catch (_: Exception) {
             liveVoice = false
-            status = "سرویس دیکتیشن روی این دستگاه پیدا نشد."
+            status = "سرویس گفتار به نوشتار روی این دستگاه پیدا نشد."
         }
     }
 
@@ -265,7 +276,7 @@ private fun ProtectorApp() {
         if (granted) {
             startSpeech(liveVoice)
         } else {
-            status = "اجازهٔ میکروفون داده نشد؛ دیکتیشن شروع نشد."
+            status = "اجازهٔ میکروفون داده نشد؛ گفتار به نوشتار شروع نشد."
             liveVoice = false
         }
     }
@@ -329,6 +340,35 @@ private fun ProtectorApp() {
         }
     }
 
+    fun installUpdate(info: UpdateInfo) {
+        if (!UpdateInstaller.canInstall(context)) {
+            pendingInstallUpdate = info
+            status = "برای نصب آپدیت، اجازهٔ نصب برنامه‌های ناشناخته برای Protector AI لازم است."
+            return
+        }
+        status = "دانلود نسخهٔ تازه شروع شد؛ بعد از بررسی کد و امضا، صفحهٔ نصب اندروید باز می‌شود."
+        AppLog(context).append("INFO", "update", "دانلود و بررسی نسخهٔ ${info.versionName} شروع شد.")
+        executor.execute {
+            val result = runCatching { UpdateInstaller.downloadAndVerify(context, info) }
+            (context as? Activity)?.runOnUiThread {
+                result.onSuccess { apk ->
+                    AppLog(context).append("INFO", "update", "APK نسخهٔ ${info.versionName} دانلود و بررسی شد.")
+                    runCatching { context.startActivity(UpdateInstaller.installIntent(context, apk)) }
+                        .onSuccess {
+                            status = "نسخهٔ تازه دانلود و بررسی شد؛ نصب را در صفحهٔ اندروید تأیید کن."
+                        }
+                        .onFailure { error ->
+                            status = "صفحهٔ نصب اندروید باز نشد: ${error.message ?: "خطای نامشخص"}"
+                            AppLog(context).append("ERROR", "update", status, error)
+                        }
+                }.onFailure { error ->
+                    status = error.message ?: "دانلود و بررسی به‌روزرسانی کامل نشد."
+                    AppLog(context).append("ERROR", "update", status, error)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(appSettings.autoUpdateCheck, appSettings.updateManifestUrl, appSettings.updateCheckIntervalHours) {
         // هنگام اجرای اپ بررسی می‌شود و تا وقتی اپ باز است، سررسید بعدی هم زیر نظر می‌ماند.
         while (true) {
@@ -353,12 +393,7 @@ private fun ProtectorApp() {
                 Button(
                     onClick = {
                         showUpdateDialog = false
-                        try {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(info.apkUrl)))
-                            status = "نشانی دانلود نسخهٔ تازه باز شد؛ نصب با تأیید تو و صفحهٔ نصب اندروید است."
-                        } catch (error: Exception) {
-                            status = error.message ?: "باز کردن نشانی به‌روزرسانی کامل نشد."
-                        }
+                        installUpdate(info)
                     },
                     modifier = Modifier.semantics {
                         contentDescription = "دانلود و نصب نسخهٔ تازهٔ ${info.versionName}"
@@ -382,6 +417,43 @@ private fun ProtectorApp() {
                         modifier = Modifier.semantics { contentDescription = "بستن درخواست به‌روزرسانی" },
                     ) { Text("بستن") }
                 }
+            },
+        )
+    }
+
+    pendingInstallUpdate?.let { info ->
+        AlertDialog(
+            onDismissRequest = { pendingInstallUpdate = null },
+            title = { Text("اجازهٔ نصب آپدیت") },
+            text = {
+                Text(
+                    "برای اینکه Protector AI بتواند نسخهٔ تازه را نصب کند، اندروید اجازهٔ نصب برنامه‌های ناشناخته برای همین اپ را می‌خواهد. " +
+                        "در صفحهٔ بعدی گزینهٔ اجازه دادن به نصب از این منبع را روشن کن، به Protector AI برگرد و دوباره دانلود و نصب را بزن. " +
+                        "نصب نهایی هم فقط با تأیید تو در صفحهٔ نصب اندروید انجام می‌شود."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingInstallUpdate = null
+                        runCatching {
+                            context.startActivity(UpdateInstaller.installPermissionIntent(context))
+                        }.onSuccess {
+                            status = "صفحهٔ اجازهٔ نصب برنامه‌های ناشناخته باز شد؛ گزینهٔ اجازه دادن به نصب از این منبع را روشن کن."
+                        }.onFailure { error ->
+                            status = "صفحهٔ اجازهٔ نصب باز نشد: ${error.message ?: "خطای نامشخص"}"
+                        }
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = "باز کردن صفحهٔ اجازهٔ نصب برنامه‌های ناشناخته برای Protector AI"
+                    },
+                ) { Text("باز کردن صفحهٔ اجازهٔ نصب") }
+            },
+            dismissButton = {
+                OutlinedButton(
+                    onClick = { pendingInstallUpdate = null },
+                    modifier = Modifier.semantics { contentDescription = "فعلاً نه، بستن درخواست اجازهٔ نصب" },
+                ) { Text("فعلاً نه") }
             },
         )
     }
@@ -499,6 +571,7 @@ private fun ProtectorApp() {
                 privateMode = privateMode,
                 updateInfo = updateInfo,
                 onCheckUpdateNow = { checkForUpdate(force = true) },
+                onInstallUpdate = { installUpdate(it) },
                 onOpenModel = { showModelSettings = true },
                 onOpenMemory = { showMemory = true },
                 onOpenExtensions = { showExtensions = true },
@@ -567,6 +640,43 @@ private fun ProtectorApp() {
                 modifier = Modifier.semantics { contentDescription = "پاسخ دستیار: $text" },
             )
 
+            ResponseTextBlocks.extract(text).forEach { block ->
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Button(
+                        onClick = {
+                            val share = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_TEXT, block.text)
+                            }
+                            context.startActivity(Intent.createChooser(share, "اشتراک‌گذاری ${block.title}"))
+                            status = "پنجرهٔ اشتراک‌گذاری ${block.title} باز شد؛ فقط همان متن فرستاده می‌شود."
+                        },
+                        modifier = Modifier.semantics { contentDescription = "اشتراک‌گذاری ${block.title}" },
+                    ) { Text("اشتراک‌گذاری") }
+                    Text(
+                        text = "✍️ ${block.title}",
+                        modifier = Modifier.semantics { contentDescription = block.title },
+                    )
+                    Button(
+                        onClick = {
+                            val clipboard =
+                                context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText(block.title, block.text))
+                            status = "${block.title} کپی شد؛ فقط همان متن کپی شد."
+                        },
+                        modifier = Modifier.semantics { contentDescription = "کپی ${block.title}" },
+                    ) { Text("کپی") }
+                }
+                Text(
+                    text = block.text,
+                    modifier = Modifier.semantics { contentDescription = "${block.title}: ${block.text}" },
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -580,6 +690,55 @@ private fun ProtectorApp() {
                     },
                     modifier = Modifier.semantics { contentDescription = "کپی" },
                 ) { Text("کپی") }
+
+                Button(
+                    onClick = {
+                        val key = responseKey
+                        if (key == null) {
+                            status = "شناسهٔ پاسخ آماده نیست؛ بازخورد ذخیره نشد."
+                        } else {
+                            runCatching { database.saveResponseFeedback(key, ResponseRating.GOOD) }
+                                .onSuccess {
+                                    responseFeedback = it.rating
+                                    status = "بازخورد پاسخ خوب ذخیره و راستی‌آزمایی شد."
+                                }
+                                .onFailure { status = "بازخورد ذخیره نشد: ${it.message ?: "خطای نامشخص"}" }
+                        }
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = if (responseFeedback == ResponseRating.GOOD) {
+                            "پاسخ خوب، انتخاب شده"
+                        } else "پاسخ خوب"
+                    },
+                ) { Text("پاسخ خوب") }
+
+                Button(
+                    onClick = {
+                        val key = responseKey
+                        if (key == null) {
+                            status = "شناسهٔ پاسخ آماده نیست؛ بازخورد ذخیره نشد."
+                        } else {
+                            runCatching { database.saveResponseFeedback(key, ResponseRating.BAD) }
+                                .onSuccess {
+                                    responseFeedback = it.rating
+                                    status = "بازخورد پاسخ بد ذخیره و راستی‌آزمایی شد."
+                                }
+                                .onFailure { status = "بازخورد ذخیره نشد: ${it.message ?: "خطای نامشخص"}" }
+                        }
+                    },
+                    modifier = Modifier.semantics {
+                        contentDescription = if (responseFeedback == ResponseRating.BAD) {
+                            "پاسخ بد، انتخاب شده"
+                        } else "پاسخ بد"
+                    },
+                ) { Text("پاسخ بد") }
+
+                Button(
+                    onClick = { speak(text) },
+                    modifier = Modifier.semantics {
+                        contentDescription = "خواندن با صدای بلند"
+                    },
+                ) { Text("خواندن با صدای بلند") }
 
                 Button(
                     onClick = {
@@ -600,81 +759,55 @@ private fun ProtectorApp() {
                     ) { Text("گزینه‌های بیشتر") }
                     DropdownMenu(expanded = showMore, onDismissRequest = { showMore = false }) {
                         DropdownMenuItem(
-                            text = { Text("حافظه") },
-                            onClick = {
-                                showMore = false
-                                showMemory = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("تنظیمات") },
-                            onClick = {
-                                showMore = false
-                                showSettings = true
-                            },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("ایجنت Code") },
-                            onClick = { showMore = false; agentMode = "Code"; showAgent = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("پژوهش وب") },
-                            onClick = { showMore = false; showResearch = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("افزونه‌ها و MCP") },
-                            onClick = { showMore = false; showExtensions = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("صف کارها") },
-                            onClick = { showMore = false; showQueue = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("حافظهٔ امن کوچک") },
-                            onClick = { showMore = false; showVault = true },
-                        )
-                        DropdownMenuItem(
-                            text = { Text("پاک کردن گفت‌وگو") },
-                            onClick = {
-                                showMore = false
-                                response = null
-                                draft = ""
-                                status = "گفت‌وگو پاک شد و صفحه دوباره خالی و ساده است."
-                            },
-                        )
-                        DropdownMenuItem(
                             text = {
                                 Text(
-                                    if (privateMode) {
-                                        "خاموش کردن حالت خصوصی"
-                                    } else {
-                                        "روشن کردن حالت خصوصی"
-                                    }
+                                    "زمان پاسخ: " + (responseCreatedAt?.let {
+                                        java.text.SimpleDateFormat(
+                                            "yyyy/MM/dd HH:mm:ss", Locale("fa", "IR"),
+                                        ).format(java.util.Date(it))
+                                    } ?: "نامشخص")
                                 )
                             },
                             onClick = {
                                 showMore = false
-                                privateMode = !privateMode
-                                status = if (privateMode) {
-                                    "حالت خصوصی روشن شد؛ خاطرهٔ تازه ذخیره نمی‌شود."
-                                } else {
-                                    "حالت خصوصی خاموش شد."
-                                }
+                                status = "زمان پاسخ: " + (responseCreatedAt?.let {
+                                    java.text.SimpleDateFormat(
+                                        "yyyy/MM/dd HH:mm:ss", Locale("fa", "IR"),
+                                    ).format(java.util.Date(it))
+                                } ?: "نامشخص")
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("تلاش مجدد") },
+                            onClick = {
+                                showMore = false
+                                if (lastUserText.isNotBlank()) send(lastUserText)
+                                else status = "پیام قبلی برای تلاش مجدد پیدا نشد."
+                            },
+                        )
+                        DropdownMenuItem(
+                            text = { Text("شاخه‌سازی در چت جدید") },
+                            onClick = {
+                                showMore = false
+                                draft = lastUserText
+                                response = null
+                                responseKey = null
+                                responseCreatedAt = null
+                                responseFeedback = null
+                                status = "چت جدید از همین پیام شاخه شد؛ پیام داخل کادر ویرایش پیام آماده است."
                             },
                         )
                     }
                 }
-
-                Button(
-                    onClick = { speak(text) },
-                    modifier = Modifier.semantics {
-                        contentDescription = "خواندن با صدای بلند"
-                    },
-                ) { Text("خواندن با صدای بلند") }
             }
         }
 
         Spacer(modifier = Modifier.height(4.dp))
+
+        OutlinedButton(
+            onClick = { requestSpeech(live = false) },
+            modifier = Modifier.semantics { contentDescription = "گفتار به نوشتار" },
+        ) { Text("گفتار به نوشتار") }
 
         OutlinedTextField(
             value = draft,
@@ -692,11 +825,6 @@ private fun ProtectorApp() {
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            OutlinedButton(
-                onClick = { requestSpeech(live = false) },
-                modifier = Modifier.semantics { contentDescription = "دیکتیشن" },
-            ) { Text("دیکتیشن") }
-
             OutlinedButton(
                 onClick = { requestSpeech(live = true) },
                 modifier = Modifier.semantics {
