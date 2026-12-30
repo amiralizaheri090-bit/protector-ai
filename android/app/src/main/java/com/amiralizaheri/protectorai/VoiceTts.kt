@@ -11,9 +11,10 @@ import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * فقط دو صدای اصلی Protector AI، با انتخاب صریح کاربر:
- * دل‌آرا (زن) و فرید (مرد)، هر دو فارسی بومی و توانا در خواندن انگلیسی
- * داخل همان جمله. هیچ صدای دیگری در اپ نیست.
+ * چهار صدای اصلی Protector AI، با انتخاب صریح کاربر:
+ * دل‌آرا (زن) و فرید (مرد) از Worker، و شهاب (مرد) و مهتاب (زن) آیسادا
+ * از API رسمی آلفا؛ هر چهارتا فارسی و انگلیسی داخل همان جمله را با همان
+ * یک صدا می‌خوانند.
  *
  * سنتز تازه آنلاین است و از Worker خود کاربر می‌گذرد (احراز هویت با همان
  * Secret مربوط به Worker که در حافظهٔ امن کوچک است؛ هیچ کلیدی داخل APK
@@ -24,12 +25,15 @@ enum class ProtectorVoice(
     val voiceId: String,
     val persianName: String,
     val genderLabel: String,
+    val usesAlphaApi: Boolean = false,
 ) {
     DILARA("fa-IR-DilaraNeural", "دل‌آرا", "زن"),
-    FARID("fa-IR-FaridNeural", "فرید", "مرد");
+    FARID("fa-IR-FaridNeural", "فرید", "مرد"),
+    SHAHAB("shahab", "شهاب", "مرد", usesAlphaApi = true),
+    MAHTAB("mahtab", "مهتاب", "زن", usesAlphaApi = true);
 
     val selectionLabel: String
-        get() = "صدای $genderLabel، $persianName"; val usesAlphaApi: Boolean get() = false
+        get() = "صدای $genderLabel، $persianName"
 }
 
 object SpeechText {
@@ -218,9 +222,23 @@ class ProtectorVoicePlayer(context: Context) {
         val secret = secretProvider()
         if (secret.isBlank()) {
             throw VoiceTtsException(
-                "واسه صدای ${voice.persianName} اول Secret مربوط به Worker Protector AI رو " +
-                    "در کارت امن تنظیمات مدل وارد کن؛ این متن هم هنوز توی کش آفلاین نیست."
+                if (voice.usesAlphaApi) {
+                    "واسه صدای ${voice.persianName} اول کلید API آلفا رو در کارت امن بخش " +
+                        "دسترس‌پذیری و صدا وارد کن؛ ثبت‌نامش در api.appalpha.ir با حساب گوگل " +
+                        "انجام می‌شه و اعتبار هدیه داره. این متن هم هنوز توی کش آفلاین نیست."
+                } else {
+                    "واسه صدای ${voice.persianName} اول Secret مربوط به Worker Protector AI رو " +
+                        "در کارت امن تنظیمات مدل وارد کن؛ این متن هم هنوز توی کش آفلاین نیست."
+                }
             )
+        }
+        if (voice.usesAlphaApi) {
+            val bytes = synthesizeWithAlphaApi(chunk, voice, secret)
+            val temp = File(cacheDir, file.name + ".tmp")
+            temp.writeBytes(bytes)
+            check(temp.renameTo(file)) { "کش صدا روی گوشی ذخیره نشد." }
+            pruneCache()
+            return file
         }
         val endpoint = workerEndpoint.trim().trimEnd('/')
             .ifBlank { ModelProviders.PROTECTOR_WORKER_ENDPOINT }
@@ -287,6 +305,107 @@ class ProtectorVoicePlayer(context: Context) {
             )
         } finally {
             connection.disconnect()
+        }
+    }
+
+    /**
+     * سنتز شهاب و مهتاب از API رسمی آلفا (api.appalpha.ir): درخواست ساخت،
+     * پولینگ وضعیت و دانلود MP3. کلید فقط از حافظهٔ امن کوچک می‌آید و
+     * هیچ‌جا ثبت نمی‌شود. ساخت کند است و این را شفاف به کاربر می‌گوییم.
+     */
+    private fun synthesizeWithAlphaApi(chunk: String, voice: ProtectorVoice, apiKey: String): ByteArray {
+        fun request(url: String, method: String, body: String?): Pair<Int, String> {
+            val connection = java.net.URL(url).openConnection() as HttpURLConnection
+            try {
+                connection.instanceFollowRedirects = false
+                connection.requestMethod = method
+                connection.connectTimeout = 20_000
+                connection.readTimeout = 60_000
+                connection.setRequestProperty("Authorization", "Bearer $apiKey")
+                connection.setRequestProperty("Accept", "application/json")
+                if (body != null) {
+                    connection.doOutput = true
+                    connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+                    connection.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+                }
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                val text = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                return status to text
+            } finally {
+                connection.disconnect()
+            }
+        }
+        try {
+            val payload = JSONObject()
+                .put("model", "alpha-tts")
+                .put("text", chunk)
+                .put("speaker", voice.voiceId)
+                .toString()
+            val (status, responseText) = request(
+                "https://api.appalpha.ir/v1/generations", "POST", payload,
+            )
+            val response = runCatching { JSONObject(responseText) }.getOrNull()
+            if (status !in 200..299 || response == null || response.has("error")) {
+                val message = response?.optJSONObject("error")?.optString("message").orEmpty()
+                throw VoiceTtsException(
+                    when {
+                        status == 401 || status == 403 ->
+                            "کلید API آلفا قبول نشد؛ صدای ${voice.persianName} ساخته نشد و این متن توی کش آفلاین هم نیست."
+                        message.isNotBlank() -> "آلفا گفت: $message"
+                        else -> "سرویس صدای ${voice.persianName} پاسخ معتبر نداد؛ اینترنت رو بررسی کن."
+                    }
+                )
+            }
+            val pollUrl = response.optString("poll_url")
+            require(pollUrl.startsWith("https://api.appalpha.ir/")) { "نشانی پیگیری آلفا معتبر نیست." }
+            val deadline = System.currentTimeMillis() + 180_000
+            while (System.currentTimeMillis() < deadline) {
+                val (pollStatus, pollText) = request(pollUrl, "GET", null)
+                val poll = runCatching { JSONObject(pollText) }.getOrNull()
+                if (pollStatus in 200..299 && poll != null) {
+                    when (poll.optString("status")) {
+                        "ready" -> {
+                            val audioUrl = poll.optJSONObject("output")?.optString("url").orEmpty()
+                            require(audioUrl.startsWith("https://")) { "نشانی فایل صدای آلفا معتبر نیست." }
+                            val connection = java.net.URL(audioUrl).openConnection() as HttpURLConnection
+                            try {
+                                connection.connectTimeout = 20_000
+                                connection.readTimeout = 60_000
+                                if (connection.responseCode !in 200..299) {
+                                    throw VoiceTtsException("دانلود صدای ${voice.persianName} کامل نشد.")
+                                }
+                                val bytes = connection.inputStream.use { it.readBytes() }
+                                if (bytes.isEmpty() || bytes.size > 8 * 1024 * 1024) {
+                                    throw VoiceTtsException("فایل صدای ${voice.persianName} معتبر نبود؛ پخش نشد.")
+                                }
+                                return bytes
+                            } finally {
+                                connection.disconnect()
+                            }
+                        }
+                        "failed", "error" -> {
+                            val message = poll.optJSONObject("error")?.optString("message").orEmpty()
+                            throw VoiceTtsException(
+                                if (message.isNotBlank()) "ساخت صدای ${voice.persianName} نشد؛ آلفا گفت: $message"
+                                else "ساخت صدای ${voice.persianName} در آلفا کامل نشد."
+                            )
+                        }
+                    }
+                }
+                Thread.sleep(3_000)
+            }
+            throw VoiceTtsException(
+                "ساخت صدای ${voice.persianName} خیلی طول کشید و کامل نشد؛ " +
+                    "ساخت این صدا کند است، کمی بعد دوباره تلاش کن."
+            )
+        } catch (error: VoiceTtsException) {
+            throw error
+        } catch (error: Exception) {
+            throw VoiceTtsException(
+                "اتصال واسه ساخت صدای ${voice.persianName} کامل نشد و این متن توی کش آفلاین نیست؛ " +
+                    "اینترنت رو بررسی کن و دوباره تلاش کن."
+            )
         }
     }
 

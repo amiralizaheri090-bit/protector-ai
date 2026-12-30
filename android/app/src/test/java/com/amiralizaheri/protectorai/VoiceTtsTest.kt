@@ -2,6 +2,7 @@ package com.amiralizaheri.protectorai
 
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -12,8 +13,18 @@ import org.robolectric.annotation.Config
 @Config(sdk = [37])
 class VoiceTtsTest {
     @Test
-    fun onlyDilaraAndFaridExist() {
-        assertEquals(2, ProtectorVoice.entries.size)
+    fun fourApprovedVoicesExist() {
+        assertEquals(4, ProtectorVoice.entries.size)
+        assertEquals("shahab", ProtectorVoice.SHAHAB.voiceId)
+        assertEquals("شهاب", ProtectorVoice.SHAHAB.persianName)
+        assertEquals("مرد", ProtectorVoice.SHAHAB.genderLabel)
+        assertTrue(ProtectorVoice.SHAHAB.usesAlphaApi)
+        assertEquals("صدای مرد، شهاب", ProtectorVoice.SHAHAB.selectionLabel)
+        assertEquals("mahtab", ProtectorVoice.MAHTAB.voiceId)
+        assertEquals("مهتاب", ProtectorVoice.MAHTAB.persianName)
+        assertEquals("زن", ProtectorVoice.MAHTAB.genderLabel)
+        assertTrue(ProtectorVoice.MAHTAB.usesAlphaApi)
+        assertEquals("صدای زن، مهتاب", ProtectorVoice.MAHTAB.selectionLabel)
         assertEquals("fa-IR-DilaraNeural", ProtectorVoice.DILARA.voiceId)
         assertEquals("دل‌آرا", ProtectorVoice.DILARA.persianName)
         assertEquals("زن", ProtectorVoice.DILARA.genderLabel)
@@ -22,6 +33,8 @@ class VoiceTtsTest {
         assertEquals("مرد", ProtectorVoice.FARID.genderLabel)
         assertEquals("صدای زن، دل‌آرا", ProtectorVoice.DILARA.selectionLabel)
         assertEquals("صدای مرد، فرید", ProtectorVoice.FARID.selectionLabel)
+        assertFalse(ProtectorVoice.DILARA.usesAlphaApi)
+        assertFalse(ProtectorVoice.FARID.usesAlphaApi)
     }
 
     @Test
@@ -31,6 +44,10 @@ class VoiceTtsTest {
         val saved = store.save(AppSettingsState(ttsVoice = ProtectorVoice.FARID))
         assertEquals(ProtectorVoice.FARID, saved.ttsVoice)
         assertEquals(ProtectorVoice.FARID, AppSettingsStore(context).load().ttsVoice)
+        val shahab = store.save(AppSettingsState(ttsVoice = ProtectorVoice.SHAHAB))
+        assertEquals(ProtectorVoice.SHAHAB, AppSettingsStore(context).load().ttsVoice)
+        val mahtab = store.save(AppSettingsState(ttsVoice = ProtectorVoice.MAHTAB))
+        assertEquals(ProtectorVoice.MAHTAB, AppSettingsStore(context).load().ttsVoice)
         val back = store.save(AppSettingsState(ttsVoice = ProtectorVoice.DILARA))
         assertEquals(ProtectorVoice.DILARA, back.ttsVoice)
         assertEquals(ProtectorVoice.DILARA, AppSettingsStore(context).load().ttsVoice)
