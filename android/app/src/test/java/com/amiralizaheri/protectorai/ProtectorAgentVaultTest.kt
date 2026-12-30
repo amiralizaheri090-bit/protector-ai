@@ -215,7 +215,7 @@ class ResearchAndTokenUseTest {
             HttpResult(200, """{"choices":[{"message":{"content":"پاسخ"}}]}""")
         }
         val answer = client.chat(
-            ModelConfig("https://example.com/v1", "test", token),
+            ModelConfig("https://example.com/v1", "test", token, provider = ModelProviderId.CUSTOM),
             "سلام",
             listOf(
                 MemoryRecord(
