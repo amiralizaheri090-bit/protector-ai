@@ -78,17 +78,17 @@ jobs:
           "$ANDROID_HOME/build-tools/37.0.0/aapt2" dump badging "$APK" | tee /tmp/apk-badging.txt
           grep -q "package: name='com.amiralizaheri.protectorai'" /tmp/apk-badging.txt
           VERSION_CODE="$(sed -nE 's/^[[:space:]]*versionCode[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' android/app/build.gradle.kts | head -n 1)"
-        VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' android/app/build.gradle.kts | head -n 1)"
-        MIN_SDK="$(sed -nE 's/^[[:space:]]*minSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' android/app/build.gradle.kts | head -n 1)"
-        TARGET_SDK="$(sed -nE 's/^[[:space:]]*targetSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' android/app/build.gradle.kts | head -n 1)"
+          VERSION_NAME="$(sed -nE 's/^[[:space:]]*versionName[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' android/app/build.gradle.kts | head -n 1)"
+          MIN_SDK="$(sed -nE 's/^[[:space:]]*minSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' android/app/build.gradle.kts | head -n 1)"
+          TARGET_SDK="$(sed -nE 's/^[[:space:]]*targetSdk[[:space:]]*=[[:space:]]*([0-9]+).*/\1/p' android/app/build.gradle.kts | head -n 1)"
           test -n "$VERSION_CODE"
-        test -n "$VERSION_NAME"
-        test -n "$MIN_SDK"
-        test -n "$TARGET_SDK"
-        echo "Expected from android/app/build.gradle.kts: versionCode=$VERSION_CODE versionName=$VERSION_NAME minSdk=$MIN_SDK targetSdk=$TARGET_SDK"
+          test -n "$VERSION_NAME"
+          test -n "$MIN_SDK"
+          test -n "$TARGET_SDK"
+          echo "Expected from android/app/build.gradle.kts: versionCode=$VERSION_CODE versionName=$VERSION_NAME minSdk=$MIN_SDK targetSdk=$TARGET_SDK"
           grep -qF "versionCode='$VERSION_CODE' versionName='$VERSION_NAME'" /tmp/apk-badging.txt
-        grep -qF "minSdkVersion:'$MIN_SDK'" /tmp/apk-badging.txt
-        grep -qF "targetSdkVersion:'$TARGET_SDK'" /tmp/apk-badging.txt
+          grep -qF "minSdkVersion:'$MIN_SDK'" /tmp/apk-badging.txt
+          grep -qF "targetSdkVersion:'$TARGET_SDK'" /tmp/apk-badging.txt
           unzip -Z1 "$APK" > /tmp/apk-files.txt
           grep -q "^lib/arm64-v8a/" /tmp/apk-files.txt
           "$ANDROID_HOME/build-tools/37.0.0/apksigner" verify --verbose --print-certs "$APK"
