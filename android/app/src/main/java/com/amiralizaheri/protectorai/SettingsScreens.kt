@@ -1,6 +1,9 @@
 package com.amiralizaheri.protectorai
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -47,6 +50,7 @@ internal enum class SettingsSection(val title: String, val description: String) 
     UPDATE("به‌روزرسانی", "بررسی خودکار هنگام اجرای اپ و درخواست نصب نسخهٔ تازه"),
     PRIVACY("حریم خصوصی", "حالت خصوصی، یادگیری خودکار و مرز رازها"),
     ACCESSIBILITY("دسترس‌پذیری و صدا", "TalkBack، کنتراست، حرکت، پیام وضعیت و صدای خواندن"),
+    LOG("لاگ کامل", "مشاهده، کپی و اشتراک‌گذاری لاگ بدون راز و توکن و کلید"),
     ABOUT("دربارهٔ Protector AI", "نسخهٔ فعلی و مرزهای واقعی این نسخه"),
 }
 
@@ -302,6 +306,7 @@ internal fun UnifiedSettingsScreen(
                 Text("همهٔ دکمه‌ها و کادرهای اصلی برچسب فارسی دارند و وضعیت مهم با Live Region اعلام می‌شود.")
             }
 
+            SettingsSection.LOG -> { LogSettingsSection(onStatus = { status = it }) }
             SettingsSection.ABOUT -> {
                 val packageInfo = remember {
                     runCatching {
@@ -842,4 +847,25 @@ internal fun NavigationMenuScreen(
             modifier = Modifier.fillMaxWidth().semantics { contentDescription = "بستن منوی ناوبری" },
         ) { Text("بستن منو") }
     }
+}
+
+@Composable
+private fun LogSettingsSection(onStatus: (String) -> Unit) {
+    val context = LocalContext.current
+    val appLog = remember { AppLog(context) }
+    var logText by remember { mutableStateOf(appLog.readAll()) }
+    Text("لاگ کامل Protector AI بدون راز، توکن و کلید؛ رازها پیش از ثبت و نمایش حذف می‌شوند.")
+    OutlinedTextField(value = logText, onValueChange = {}, readOnly = true, label = { Text("متن کامل لاگ") }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "متن کامل لاگ" })
+    Button(onClick = { logText = appLog.readAll(); onStatus("لاگ تازه خوانده شد.") }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "بازخوانی لاگ" }) { Text("بازخوانی لاگ") }
+    Button(onClick = {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("Protector AI log", appLog.readAll()))
+        onStatus("لاگ کامل کپی شد.")
+    }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "کپی لاگ کامل" }) { Text("کپی لاگ کامل") }
+    Button(onClick = {
+        val intent = Intent(Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(Intent.EXTRA_SUBJECT, "لاگ Protector AI"); putExtra(Intent.EXTRA_TEXT, appLog.readAll()) }
+        context.startActivity(Intent.createChooser(intent, "اشتراک‌گذاری لاگ کامل"))
+        onStatus("اشتراک‌گذاری لاگ کامل باز شد.")
+    }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "اشتراک‌گذاری لاگ کامل" }) { Text("اشتراک‌گذاری لاگ کامل") }
+    OutlinedButton(onClick = { appLog.clear(); logText = appLog.readAll(); onStatus("لاگ پاک شد.") }, modifier = Modifier.fillMaxWidth().semantics { contentDescription = "پاک کردن لاگ" }) { Text("پاک کردن لاگ") }
 }

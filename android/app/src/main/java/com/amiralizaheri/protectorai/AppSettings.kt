@@ -132,7 +132,7 @@ fun interface UpdateTransport {
 
 class UrlConnectionUpdateTransport : UpdateTransport {
     override fun get(url: String): HttpResult {
-        val uri = SafeUrl.validateHttps(url, allowQuery = false, resolveDns = true)
+        val uri = SafeUrl.validateHttps(url, allowQuery = false, resolveDns = true, trustedPublicHosts = setOf("raw.githubusercontent.com", "github.com"))
         val connection = uri.toURL().openConnection() as HttpURLConnection
         try {
             connection.instanceFollowRedirects = false

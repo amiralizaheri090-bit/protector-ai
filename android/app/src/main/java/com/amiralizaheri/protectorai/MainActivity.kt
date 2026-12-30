@@ -293,6 +293,7 @@ private fun ProtectorApp() {
             context.packageManager.getPackageInfo(context.packageName, 0).compatLongVersionCode()
         }.getOrDefault(0L)
         if (force) status = "بررسی به‌روزرسانی شروع شد."
+        AppLog(context).append("INFO", "update", "بررسی به‌روزرسانی شروع شد؛ منبع: ${currentSettings.updateManifestUrl}")
         executor.execute {
             val now = System.currentTimeMillis()
             val result = runCatching {
@@ -300,6 +301,7 @@ private fun ProtectorApp() {
             }
             (context as? Activity)?.runOnUiThread {
                 val found = result.getOrNull()
+                AppLog(context).append(if (result.isFailure) "ERROR" else "INFO", "update", if (result.isFailure) "بررسی به‌روزرسانی کامل نشد" else "بررسی به‌روزرسانی کامل شد؛ نسخهٔ تازه: ${found?.versionName ?: "نیست"}", result.exceptionOrNull())
                 val message = when {
                     result.isFailure -> "بررسی به‌روزرسانی کامل نشد: ${result.exceptionOrNull()?.message ?: "خطای نامشخص"}"
                     found != null -> "نسخهٔ تازهٔ ${found.versionName} آماده است."

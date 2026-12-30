@@ -37,6 +37,7 @@ object SafeUrl {
         rawUrl: String,
         allowQuery: Boolean = false,
         resolveDns: Boolean = true,
+        trustedPublicHosts: Set<String> = emptySet(),
     ): URI {
         val clean = rawUrl.trim()
         require(clean.isNotBlank() && clean.none { it.isWhitespace() || it.isISOControl() }) {
@@ -78,7 +79,7 @@ object SafeUrl {
                 } catch (_: Exception) {
                     throw IllegalArgumentException("نام میزبان پیدا نشد.")
                 }
-                require(addresses.isNotEmpty() && addresses.all { isPublicAddress(it) }) {
+                require(addresses.isNotEmpty() && (host in trustedPublicHosts || addresses.all { isPublicAddress(it) })) {
                     "نشانی به شبکهٔ خصوصی یا محلی اشاره می‌کند."
                 }
             }

@@ -1,7 +1,7 @@
 {
-  "versionCode": 2,
-  "versionName": "0.2.0",
-  "apkUrl": "https://github.com/amiralizaheri090-bit/protector-ai/releases/download/v0.2.0/protector-ai-v0.2.0.apk",
-  "notes": "نسخهٔ رسمی امضاشدهٔ Protector AI برای دریافت به‌روزرسانی از GitHub؛ نصب فقط با تأیید کاربر و اجازهٔ اندروید انجام می‌شود.",
-  "sha256": "66f5d4b0b0860fe32c2657d56656f2a8ed56c32df618226a7503d706125aa9f1"
+  "versionCode": 3,
+  "versionName": "0.2.1",
+  "apkUrl": "https://github.com/amiralizaheri090-bit/protector-ai/releases/download/v0.2.1/protector-ai-v0.2.1.apk",
+  "notes": "اصلاح بررسی به‌روزرسانی از GitHub و افزودن لاگ کامل دسترس‌پذیر بدون راز، توکن و کلید؛ نصب فقط با تأیید کاربر و اجازهٔ اندروید انجام می‌شود.",
+  "sha256": "913ade3a71ea5cc0ed08654c2a3af3d0f5826750ec0e81cc4274cd12e9db0af8"
 }
