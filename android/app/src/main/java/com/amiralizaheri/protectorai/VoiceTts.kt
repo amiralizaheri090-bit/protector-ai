@@ -29,7 +29,7 @@ enum class ProtectorVoice(
     FARID("fa-IR-FaridNeural", "فرید", "مرد");
 
     val selectionLabel: String
-        get() = "صدای $genderLabel، $persianName"
+        get() = "صدای $genderLabel، $persianName"; val usesAlphaApi: Boolean get() = false
 }
 
 object SpeechText {
