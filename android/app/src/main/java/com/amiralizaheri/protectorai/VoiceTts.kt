@@ -1,0 +1,339 @@
+package com.amiralizaheri.protectorai
+
+import android.content.Context
+import android.media.MediaPlayer
+import org.json.JSONObject
+import java.io.File
+import java.net.HttpURLConnection
+import java.security.MessageDigest
+import java.util.concurrent.Executors
+import java.util.concurrent.Future
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * فقط دو صدای اصلی Protector AI، با انتخاب صریح کاربر:
+ * دل‌آرا (زن) و فرید (مرد)، هر دو فارسی بومی و توانا در خواندن انگلیسی
+ * داخل همان جمله. هیچ صدای دیگری در اپ نیست.
+ *
+ * سنتز تازه آنلاین است و از Worker خود کاربر می‌گذرد (احراز هویت با همان
+ * Secret مربوط به Worker که در حافظهٔ امن کوچک است؛ هیچ کلیدی داخل APK
+ * نیست). فایل صوتی هر تکه روی گوشی کش می‌شود تا همان متن بعداً آفلاین
+ * هم پخش شود؛ سنتز متن تازه آفلاین نیست و این را به کاربر شفاف می‌گوییم.
+ */
+enum class ProtectorVoice(
+    val voiceId: String,
+    val persianName: String,
+    val genderLabel: String,
+) {
+    DILARA("fa-IR-DilaraNeural", "دل‌آرا", "زن"),
+    FARID("fa-IR-FaridNeural", "فرید", "مرد");
+
+    val selectionLabel: String
+        get() = "صدای $genderLabel، $persianName"
+}
+
+object SpeechText {
+    const val MAX_CHUNK_CHARS = 700
+
+    /** نشانه‌های مارک‌داون را برای خواندن برمی‌دارد؛ متن و لینک خوانا می‌ماند. */
+    fun cleanForSpeech(raw: String): String {
+        var text = raw
+        text = text.replace(Regex("```[a-zA-Z0-9_-]*"), " ")
+        text = text.replace(Regex("\\[([^\\]]+)]\\([^)]*\\)"), "$1")
+        text = text.replace(Regex("[#>*`_~]"), " ")
+        text = text.replace(Regex("(?m)^\\s*[-+•]\\s+"), "")
+        text = text.replace(Regex("\\s+"), " ").trim()
+        return text
+    }
+
+    /** متن را روی مرز جمله‌ها به تکه‌های قابل سنتز می‌شکند. */
+    fun chunks(raw: String, maxChars: Int = MAX_CHUNK_CHARS): List<String> {
+        val text = cleanForSpeech(raw)
+        if (text.isBlank()) return emptyList()
+        val sentences = Regex("(?<=[.!؟?؛\\n])\\s+").split(text).filter { it.isNotBlank() }
+        val result = mutableListOf<String>()
+        var current = StringBuilder()
+        fun flush() {
+            if (current.isNotBlank()) result += current.toString().trim()
+            current = StringBuilder()
+        }
+        for (sentence in sentences) {
+            if (sentence.length > maxChars) {
+                flush()
+                var rest = sentence
+                while (rest.length > maxChars) {
+                    val cut = rest.lastIndexOf(' ', maxChars).takeIf { it > maxChars / 2 }
+                        ?: maxChars
+                    result += rest.substring(0, cut).trim()
+                    rest = rest.substring(cut).trim()
+                }
+                if (rest.isNotBlank()) current.append(rest)
+                continue
+            }
+            if (current.length + sentence.length + 1 > maxChars) flush()
+            if (current.isNotEmpty()) current.append(' ')
+            current.append(sentence)
+        }
+        flush()
+        return result
+    }
+
+    fun cacheKey(voice: ProtectorVoice, ratePercent: Int, pitchPercent: Int, chunk: String): String {
+        val material = "${voice.voiceId}|$ratePercent|$pitchPercent|$chunk"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(material.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) } + ".mp3"
+    }
+}
+
+class VoiceTtsException(message: String) : Exception(message)
+
+/**
+ * پخش‌کنندهٔ صدای دل‌آرا و فرید: تکه‌به‌تکه سنتز از Worker، کش روی گوشی،
+ * پخش با MediaPlayer و توقف واقعی. وضعیت و خطا فارسی و روشن گزارش می‌شود.
+ */
+class ProtectorVoicePlayer(context: Context) {
+    private val appContext = context.applicationContext
+    private val cacheDir = File(appContext.filesDir, "tts-cache").apply { mkdirs() }
+    private val worker = Executors.newSingleThreadExecutor()
+    private val prefetcher = Executors.newSingleThreadExecutor()
+    private val stopped = AtomicBoolean(true)
+    @Volatile private var mediaPlayer: MediaPlayer? = null
+    @Volatile private var playLatch: java.util.concurrent.CountDownLatch? = null
+    @Volatile private var generation = 0
+
+    val isPlaying: Boolean get() = !stopped.get()
+
+    fun stop() {
+        generation += 1
+        stopped.set(true)
+        runCatching { mediaPlayer?.stop() }
+        playLatch?.countDown()
+    }
+
+    fun shutdown() {
+        stop()
+        worker.shutdownNow()
+        prefetcher.shutdownNow()
+    }
+
+    /**
+     * onStatus و onFailure از نخ پس‌زمینه صدا زده می‌شوند؛ صدازننده آن‌ها
+     * را به نخ اصلی می‌برد. onFailure یعنی نه کش بود نه سنتز آنلاین شد.
+     */
+    fun speak(
+        text: String,
+        voice: ProtectorVoice,
+        ratePercent: Int,
+        pitchPercent: Int,
+        workerEndpoint: String,
+        secretProvider: () -> String,
+        onStatus: (String) -> Unit,
+        onFinished: () -> Unit,
+        onFailure: (String) -> Unit,
+    ) {
+        stop()
+        val chunks = SpeechText.chunks(text)
+        if (chunks.isEmpty()) {
+            onFailure("متنی واسه خواندن نیست.")
+            return
+        }
+        stopped.set(false)
+        val myGeneration = ++generation
+        worker.execute {
+            var usedCacheOnly = true
+            var prefetched: Future<File>? = null
+            try {
+                for ((index, chunk) in chunks.withIndex()) {
+                    if (stopped.get() || generation != myGeneration) return@execute
+                    val file = try {
+                        val pending = prefetched
+                        prefetched = null
+                        if (pending != null) {
+                            try {
+                                pending.get()
+                            } catch (error: java.util.concurrent.ExecutionException) {
+                                throw (error.cause as? Exception) ?: error
+                            }
+                        }
+                        else obtainChunk(chunk, voice, ratePercent, pitchPercent, workerEndpoint, secretProvider) { fromCache ->
+                            if (!fromCache) usedCacheOnly = false
+                        }
+                    } catch (error: Exception) {
+                        if (stopped.get() || generation != myGeneration) return@execute
+                        stopped.set(true)
+                        onFailure(error.message ?: "خواندن با صدای ${voice.persianName} کامل نشد.")
+                        return@execute
+                    }
+                    // تکهٔ بعدی هم‌زمان با پخش این تکه آماده می‌شود.
+                    val next = chunks.getOrNull(index + 1)
+                    if (next != null) {
+                        prefetched = prefetcher.submit<File> {
+                            obtainChunk(next, voice, ratePercent, pitchPercent, workerEndpoint, secretProvider) { fromCache ->
+                                if (!fromCache) usedCacheOnly = false
+                            }
+                        }
+                    }
+                    if (index == 0) {
+                        onStatus(
+                            if (usedCacheOnly && chunks.size == 1) {
+                                "خواندن با صدای ${voice.persianName} از کش آفلاین شروع شد."
+                            } else {
+                                "خواندن با صدای ${voice.persianName} شروع شد."
+                            }
+                        )
+                    }
+                    if (!playAndWait(file, myGeneration)) return@execute
+                }
+                if (generation == myGeneration) {
+                    stopped.set(true)
+                    onStatus("خواندن با صدای ${voice.persianName} تموم شد.")
+                    onFinished()
+                }
+            } catch (error: Exception) {
+                if (generation == myGeneration && !stopped.get()) {
+                    stopped.set(true)
+                    onFailure(error.message ?: "خواندن با صدای ${voice.persianName} کامل نشد.")
+                }
+            }
+        }
+    }
+
+    private fun obtainChunk(
+        chunk: String,
+        voice: ProtectorVoice,
+        ratePercent: Int,
+        pitchPercent: Int,
+        workerEndpoint: String,
+        secretProvider: () -> String,
+        onSource: (fromCache: Boolean) -> Unit,
+    ): File {
+        val file = File(cacheDir, SpeechText.cacheKey(voice, ratePercent, pitchPercent, chunk))
+        if (file.isFile && file.length() > 0) {
+            file.setLastModified(System.currentTimeMillis())
+            onSource(true)
+            return file
+        }
+        onSource(false)
+        val secret = secretProvider()
+        if (secret.isBlank()) {
+            throw VoiceTtsException(
+                "واسه صدای ${voice.persianName} اول Secret مربوط به Worker Protector AI رو " +
+                    "در کارت امن تنظیمات مدل وارد کن؛ این متن هم هنوز توی کش آفلاین نیست."
+            )
+        }
+        val endpoint = workerEndpoint.trim().trimEnd('/')
+            .ifBlank { ModelProviders.PROTECTOR_WORKER_ENDPOINT }
+        SafeUrl.validateHttps(endpoint, allowQuery = false, resolveDns = true)
+        val connection = java.net.URL("$endpoint/tts").openConnection() as HttpURLConnection
+        try {
+            connection.instanceFollowRedirects = false
+            connection.requestMethod = "POST"
+            connection.connectTimeout = 20_000
+            connection.readTimeout = 45_000
+            connection.doOutput = true
+            connection.setRequestProperty("Content-Type", "application/json; charset=utf-8")
+            connection.setRequestProperty("Accept", "audio/mpeg")
+            connection.setRequestProperty("Authorization", "Bearer $secret")
+            val payload = JSONObject()
+                .put("text", chunk)
+                .put("voice", voice.voiceId)
+                .put("ratePercent", ratePercent)
+                .put("pitchPercent", pitchPercent)
+                .toString()
+            connection.outputStream.use { it.write(payload.toByteArray(Charsets.UTF_8)) }
+            val status = connection.responseCode
+            if (status !in 200..299) {
+                val serverMessage = runCatching {
+                    connection.errorStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                        ?.let { JSONObject(it).optJSONObject("error")?.optString("message") }
+                }.getOrNull()
+                throw VoiceTtsException(
+                    when (status) {
+                        401 -> "Secret مربوط به Worker قبول نشد؛ صدای ${voice.persianName} ساخته نشد و این متن توی کش آفلاین هم نیست."
+                        429 -> "درخواست صدا زیاد شده؛ کمی بعد دوباره تلاش کن. این متن توی کش آفلاین نیست."
+                        else -> serverMessage?.takeIf { it.isNotBlank() }
+                            ?: "سرویس صدای ${voice.persianName} پاسخ معتبر نداد؛ اینترنت رو بررسی کن."
+                    }
+                )
+            }
+            val bytes = connection.inputStream.use { input ->
+                val out = java.io.ByteArrayOutputStream()
+                val buffer = ByteArray(8192)
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    if (out.size() + read > 4 * 1024 * 1024) {
+                        throw VoiceTtsException("فایل صدای برگشتی بیش از حد بزرگ بود؛ پخش نشد.")
+                    }
+                    out.write(buffer, 0, read)
+                }
+                out.toByteArray()
+            }
+            if (bytes.isEmpty()) {
+                throw VoiceTtsException("سرویس صدای ${voice.persianName} فایل خالی برگردوند؛ پخش نشد.")
+            }
+            val temp = File(cacheDir, file.name + ".tmp")
+            temp.writeBytes(bytes)
+            check(temp.renameTo(file)) { "کش صدا روی گوشی ذخیره نشد." }
+            pruneCache()
+            return file
+        } catch (error: VoiceTtsException) {
+            throw error
+        } catch (error: Exception) {
+            throw VoiceTtsException(
+                "اتصال واسه ساخت صدای ${voice.persianName} کامل نشد و این متن توی کش آفلاین نیست؛ " +
+                    "اینترنت رو بررسی کن و دوباره تلاش کن."
+            )
+        } finally {
+            connection.disconnect()
+        }
+    }
+
+    private fun pruneCache() {
+        val files = cacheDir.listFiles { f -> f.name.endsWith(".mp3") }
+            ?.sortedBy { it.lastModified() } ?: return
+        var total = files.sumOf { it.length() }
+        var count = files.size
+        for (file in files) {
+            if (total <= MAX_CACHE_BYTES && count <= MAX_CACHE_FILES) break
+            total -= file.length()
+            count -= 1
+            runCatching { file.delete() }
+        }
+    }
+
+    /** true یعنی پخش این تکه کامل شد؛ false یعنی توقف یا خطا. */
+    private fun playAndWait(file: File, myGeneration: Int): Boolean {
+        val latch = java.util.concurrent.CountDownLatch(1)
+        playLatch = latch
+        var failed = false
+        val player = MediaPlayer()
+        mediaPlayer = player
+        return try {
+            player.setDataSource(file.absolutePath)
+            player.setOnCompletionListener { latch.countDown() }
+            player.setOnErrorListener { _, _, _ ->
+                failed = true
+                latch.countDown()
+                true
+            }
+            player.prepare()
+            if (stopped.get() || generation != myGeneration) return false
+            player.start()
+            latch.await()
+            !failed && !stopped.get() && generation == myGeneration
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching { player.release() }
+            if (mediaPlayer === player) mediaPlayer = null
+            if (playLatch === latch) playLatch = null
+        }
+    }
+
+    companion object {
+        const val MAX_CACHE_BYTES = 50L * 1024 * 1024
+        const val MAX_CACHE_FILES = 200
+    }
+}

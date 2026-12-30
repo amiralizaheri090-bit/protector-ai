@@ -33,6 +33,7 @@ data class AppSettingsState(
     val dismissedUpdateVersionCode: Long = 0L,
     val ttsRatePercent: Int = 100,
     val ttsPitchPercent: Int = 100,
+    val ttsVoice: ProtectorVoice = ProtectorVoice.DILARA,
 ) {
     fun validated(): AppSettingsState {
         require(fontScalePercent in 80..180) { "اندازهٔ نوشته باید بین هشتاد تا صد و هشتاد درصد باشد." }
@@ -81,6 +82,7 @@ class AppSettingsStore(context: Context) {
         dismissedUpdateVersionCode = prefs.getLong("dismissed_update_version_code", 0L),
         ttsRatePercent = prefs.getInt("tts_rate_percent", 100),
         ttsPitchPercent = prefs.getInt("tts_pitch_percent", 100),
+        ttsVoice = enumValue(prefs.getString("tts_voice", null), ProtectorVoice.DILARA),
     )
 
     fun save(state: AppSettingsState): AppSettingsState {
@@ -103,6 +105,7 @@ class AppSettingsStore(context: Context) {
             .putLong("dismissed_update_version_code", clean.dismissedUpdateVersionCode)
             .putInt("tts_rate_percent", clean.ttsRatePercent)
             .putInt("tts_pitch_percent", clean.ttsPitchPercent)
+            .putString("tts_voice", clean.ttsVoice.name)
             .commit()
         check(committed) { "ذخیرهٔ تنظیمات روی گوشی کامل نشد؛ چیزی ذخیره‌شده اعلام نمی‌شود." }
         val reloaded = load()

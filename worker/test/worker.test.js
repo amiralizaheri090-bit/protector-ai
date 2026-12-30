@@ -481,7 +481,7 @@ test('rate limit buckets store an HMAC of the IP, never the raw IP', async () =>
   assert.equal(keys.length, 2); // minute + day buckets
   for (const key of keys) {
     assert.ok(!key.includes(TEST_IP), `bucket key leaked raw IP: ${key}`);
-    assert.match(key, /^[md]:[0-9a-f]{32}:\d+$/);
+    assert.match(key, /^(chat|tts):[md]:[0-9a-f]{32}:\d+$/);
   }
 });
 
@@ -550,4 +550,96 @@ test('AI provider errors and empty answers are a generic 502 without details', a
     const env = makeEnv({ AI: makeAi({ result }) });
     await assertGenericError(await handleRequest(chatRequest(validBody()), env), 502);
   }
+});
+
+// ---------- tts: only Dilara and Farid ----------
+
+function ttsRequest(body, { headers = {} } = {}) {
+  return new Request('https://worker.example/tts', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json; charset=utf-8',
+      Authorization: `Bearer ${TEST_SECRET}`,
+      'CF-Connecting-IP': TEST_IP,
+      ...headers,
+    },
+    body: typeof body === 'string' ? body : JSON.stringify(body),
+  });
+}
+
+test('POST /tts synthesizes Dilara and Farid and returns mp3 bytes', async () => {
+  for (const voice of ['fa-IR-DilaraNeural', 'fa-IR-FaridNeural']) {
+    const seen = [];
+    const response = await handleRequest(
+      ttsRequest({ text: 'سلام Protector AI', voice, ratePercent: 100, pitchPercent: 100 }),
+      makeEnv(),
+      {
+        ttsSynthesize: async (validated) => {
+          seen.push(validated);
+          return new Uint8Array([0xff, 0xfb, 1, 2, 3]);
+        },
+      },
+    );
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'audio/mpeg');
+    assert.equal(response.headers.get('x-protector-voice'), voice);
+    assert.deepEqual([...new Uint8Array(await response.arrayBuffer())], [0xff, 0xfb, 1, 2, 3]);
+    assert.equal(seen[0].voice, voice);
+  }
+});
+
+test('POST /tts rejects every voice except Dilara and Farid', async () => {
+  for (const voice of ['fa-IR-MusaNeural', 'fa-IR-KhadijehNeural', 'en-US-AvaNeural', 'en-US-BrianNeural', 'tiny-ava', '']) {
+    const response = await handleRequest(
+      ttsRequest({ text: 'سلام', voice }),
+      makeEnv(),
+      { ttsSynthesize: async () => new Uint8Array([1]) },
+    );
+    await assertGenericError(response, 400);
+  }
+});
+
+test('POST /tts requires auth and enforces text length and field allowlist', async () => {
+  const noAuth = await handleRequest(
+    ttsRequest({ text: 'سلام', voice: 'fa-IR-DilaraNeural' }, { headers: { Authorization: 'Bearer wrong' } }),
+    makeEnv(),
+    { ttsSynthesize: async () => new Uint8Array([1]) },
+  );
+  await assertGenericError(noAuth, 401);
+
+  const tooLong = await handleRequest(
+    ttsRequest({ text: 'ا'.repeat(LIMITS.ttsMaxTextChars + 1), voice: 'fa-IR-FaridNeural' }),
+    makeEnv(),
+    { ttsSynthesize: async () => new Uint8Array([1]) },
+  );
+  await assertGenericError(tooLong, 400);
+
+  const extraField = await handleRequest(
+    ttsRequest({ text: 'سلام', voice: 'fa-IR-FaridNeural', url: 'https://169.254.169.254/' }),
+    makeEnv(),
+    { ttsSynthesize: async () => new Uint8Array([1]) },
+  );
+  await assertGenericError(extraField, 400);
+});
+
+test('POST /tts upstream failure is a generic Persian 502 without details', async () => {
+  const response = await handleRequest(
+    ttsRequest({ text: 'سلام', voice: 'fa-IR-DilaraNeural' }),
+    makeEnv(),
+    { ttsSynthesize: async () => { throw new Error('upstream secret detail'); } },
+  );
+  const payload = await assertGenericError(response, 502);
+  assert.ok(!JSON.stringify(payload).includes('upstream secret detail'));
+});
+
+test('Sec-MS-GEC v2 token matches known Edge client outputs', async () => {
+  const { edgeSecMsGec } = await import('../src/index.js');
+  assert.equal(
+    edgeSecMsGec(1700000000000),
+    '2CD23A2CA0B2595A-F3C846C370E05F9CC83ACC5F995C5F5D87A4D0F14CE8936A0F902E64099E38A2',
+  );
+  assert.equal(
+    edgeSecMsGec(1798765432000),
+    '3207BECB33277B09-1628E79AE7BB665B147AFA69CAFE9AE727C23E6D7041426A95F717344287E994',
+  );
 });

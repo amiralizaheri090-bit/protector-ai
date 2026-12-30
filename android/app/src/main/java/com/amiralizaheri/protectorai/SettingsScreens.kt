@@ -283,6 +283,30 @@ internal fun UnifiedSettingsScreen(
                 ) {
                     saveSettings(appSettings.copy(reduceMotion = it), "کاهش حرکت ${if (it) "روشن" else "خاموش"}")
                 }
+                Text("صدای خواندن با صدای بلند")
+                Text(
+                    "فقط دو صدای اصلی هستن: دل‌آرا زن و فرید مرد؛ هر دو فارسی بومی‌ان و " +
+                        "انگلیسی داخل جمله رو هم با همون صدا می‌خونن. ساخت صدای تازه آنلاینه و " +
+                        "از Worker خودت می‌گذره؛ متن‌هایی که یک بار خونده شدن توی کش می‌مونن و " +
+                        "بعداً آفلاین هم پخش می‌شن."
+                )
+                ProtectorVoice.entries.forEach { voice ->
+                    val selected = appSettings.ttsVoice == voice
+                    OutlinedButton(
+                        onClick = {
+                            saveSettings(
+                                appSettings.copy(ttsVoice = voice),
+                                "${voice.selectionLabel} انتخاب شد؛",
+                            )
+                        },
+                        modifier = Modifier.fillMaxWidth().semantics {
+                            contentDescription = voice.selectionLabel +
+                                if (selected) "، انتخاب شده" else ""
+                        },
+                    ) {
+                        Text((if (selected) "انتخاب شده: " else "") + voice.selectionLabel)
+                    }
+                }
                 Text("سرعت خواندن با صدای بلند: ${appSettings.ttsRatePercent} درصد")
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     listOf(75, 100, 125, 150).forEach { percent ->

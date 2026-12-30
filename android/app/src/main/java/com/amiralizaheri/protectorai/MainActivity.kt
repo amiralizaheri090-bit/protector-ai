@@ -12,6 +12,7 @@ import android.os.Bundle
 import android.view.WindowManager
 import android.speech.RecognizerIntent
 import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -135,11 +136,24 @@ private fun ProtectorApp() {
     var responseFeedback by remember { mutableStateOf<ResponseRating?>(null) }
     var liveVoice by remember { mutableStateOf(false) }
     var tts by remember { mutableStateOf<TextToSpeech?>(null) }
+    var speaking by remember { mutableStateOf(false) }
+    val voicePlayer = remember { ProtectorVoicePlayer(context) }
+    DisposableEffect(voicePlayer) { onDispose { voicePlayer.shutdown() } }
 
     DisposableEffect(context) {
         val engine = TextToSpeech(context) { result ->
             if (result == TextToSpeech.SUCCESS) {
                 tts?.language = Locale("fa", "IR")
+                tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
+                    override fun onStart(utteranceId: String?) = Unit
+                    override fun onDone(utteranceId: String?) {
+                        (context as? Activity)?.runOnUiThread { speaking = false }
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onError(utteranceId: String?) {
+                        (context as? Activity)?.runOnUiThread { speaking = false }
+                    }
+                })
             }
         }
         tts = engine
@@ -149,15 +163,55 @@ private fun ProtectorApp() {
         }
     }
 
-    fun speak(text: String) {
+    fun speakWithSystemFallback(text: String, reason: String) {
+        // fallback شفاف: فقط وقتی صدای انتخاب‌شده ساخته نشد و کش هم نبود.
         tts?.setSpeechRate(appSettings.ttsRatePercent / 100f)
         tts?.setPitch(appSettings.ttsPitchPercent / 100f)
-        val result = tts?.speak(text, TextToSpeech.QUEUE_FLUSH, null, "protector-response")
+        val result = tts?.speak(
+            SpeechText.cleanForSpeech(text),
+            TextToSpeech.QUEUE_FLUSH,
+            null,
+            "protector-response-fallback",
+        )
+        speaking = result == TextToSpeech.SUCCESS
         status = if (result == TextToSpeech.SUCCESS) {
-            "خواندن پاسخ با صدای بلند شروع شد."
+            "$reason واسه اینکه بی‌صدا نمونی، فعلاً با صدای سیستم گوشی می‌خونم؛ " +
+                "این صدای ${appSettings.ttsVoice.persianName} نیست."
         } else {
-            "خواندن با صدای بلند روی این دستگاه آماده نشد."
+            "$reason صدای سیستم گوشی هم آماده نشد."
         }
+    }
+
+    fun speak(text: String) {
+        if (speaking) {
+            voicePlayer.stop()
+            tts?.stop()
+            speaking = false
+            status = "خواندن با صدای بلند متوقف شد."
+            return
+        }
+        val voice = appSettings.ttsVoice
+        speaking = true
+        status = "در حال آماده‌کردن صدای ${voice.persianName}…"
+        voicePlayer.speak(
+            text = text,
+            voice = voice,
+            ratePercent = appSettings.ttsRatePercent,
+            pitchPercent = appSettings.ttsPitchPercent,
+            workerEndpoint = modelSettings.load().workerEndpoint,
+            secretProvider = { modelSettings.credentialFor(ModelProviderId.PROTECTOR_WORKER) },
+            onStatus = { message ->
+                (context as? Activity)?.runOnUiThread { status = message }
+            },
+            onFinished = {
+                (context as? Activity)?.runOnUiThread { speaking = false }
+            },
+            onFailure = { message ->
+                (context as? Activity)?.runOnUiThread {
+                    speakWithSystemFallback(text, message)
+                }
+            },
+        )
     }
 
     fun send(text: String = draft) {
@@ -736,9 +790,13 @@ private fun ProtectorApp() {
                 Button(
                     onClick = { speak(text) },
                     modifier = Modifier.semantics {
-                        contentDescription = "خواندن با صدای بلند"
+                        contentDescription = if (speaking) {
+                            "توقف خواندن با صدای بلند"
+                        } else {
+                            "خواندن با صدای بلند، با صدای ${appSettings.ttsVoice.persianName}"
+                        }
                     },
-                ) { Text("خواندن با صدای بلند") }
+                ) { Text(if (speaking) "توقف خواندن" else "خواندن با صدای بلند") }
 
                 Button(
                     onClick = {
