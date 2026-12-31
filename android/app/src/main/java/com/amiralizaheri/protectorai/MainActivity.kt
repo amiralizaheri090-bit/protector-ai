@@ -139,6 +139,8 @@ private fun ProtectorApp() {
     var speaking by remember { mutableStateOf(false) }
     val voicePlayer = remember { ProtectorVoicePlayer(context) }
     DisposableEffect(voicePlayer) { onDispose { voicePlayer.shutdown() } }
+    val deviceTtsPlayer = remember { DeviceTtsPlayer(context) }
+    DisposableEffect(deviceTtsPlayer) { onDispose { deviceTtsPlayer.shutdown() } }
 
     DisposableEffect(context) {
         val engine = TextToSpeech(context) { result ->
@@ -185,6 +187,7 @@ private fun ProtectorApp() {
     fun speak(text: String) {
         if (speaking) {
             voicePlayer.stop()
+            deviceTtsPlayer.stop()
             tts?.stop()
             speaking = false
             status = "خواندن با صدای بلند متوقف شد."
@@ -192,6 +195,27 @@ private fun ProtectorApp() {
         }
         val voice = appSettings.ttsVoice
         speaking = true
+        if (voice.isSystemTts) {
+            status = "در حال آماده‌کردن TTS داخلی گوشی…"
+            deviceTtsPlayer.speak(
+                text = text,
+                ratePercent = appSettings.ttsRatePercent,
+                pitchPercent = appSettings.ttsPitchPercent,
+                onStatus = { message ->
+                    (context as? Activity)?.runOnUiThread { status = message }
+                },
+                onFinished = {
+                    (context as? Activity)?.runOnUiThread { speaking = false }
+                },
+                onFailure = { message ->
+                    (context as? Activity)?.runOnUiThread {
+                        speaking = false
+                        status = message
+                    }
+                },
+            )
+            return
+        }
         status = "در حال آماده‌کردن صدای ${voice.persianName}…"
         voicePlayer.speak(
             text = text,
@@ -833,6 +857,8 @@ private fun ProtectorApp() {
                     modifier = Modifier.semantics {
                         contentDescription = if (speaking) {
                             "توقف خواندن با صدای بلند"
+                        } else if (appSettings.ttsVoice.isSystemTts) {
+                            "خواندن با صدای بلند، با TTS داخلی گوشی"
                         } else {
                             "خواندن با صدای بلند، با صدای ${appSettings.ttsVoice.persianName}"
                         }

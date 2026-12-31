@@ -1,5 +1,6 @@
 package com.amiralizaheri.protectorai
 
+import android.speech.tts.TextToSpeech
 import androidx.test.core.app.ApplicationProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -13,8 +14,18 @@ import org.robolectric.annotation.Config
 @Config(sdk = [37])
 class VoiceTtsTest {
     @Test
-    fun fourApprovedVoicesExist() {
-        assertEquals(4, ProtectorVoice.entries.size)
+    fun fourApprovedVoicesAndDeviceTtsExist() {
+        assertEquals(5, ProtectorVoice.entries.size)
+        assertEquals(
+            listOf(
+                ProtectorVoice.DILARA,
+                ProtectorVoice.FARID,
+                ProtectorVoice.SHAHAB,
+                ProtectorVoice.MAHTAB,
+                ProtectorVoice.SYSTEM_TTS,
+            ),
+            ProtectorVoice.entries,
+        )
         assertEquals("shahab", ProtectorVoice.SHAHAB.voiceId)
         assertEquals("شهاب", ProtectorVoice.SHAHAB.persianName)
         assertEquals("مرد", ProtectorVoice.SHAHAB.genderLabel)
@@ -39,6 +50,16 @@ class VoiceTtsTest {
         assertEquals("Kore", ProtectorVoice.MAHTAB.geminiVoiceName)
         assertEquals(null, ProtectorVoice.DILARA.geminiVoiceName)
         assertEquals(null, ProtectorVoice.FARID.geminiVoiceName)
+        assertEquals("android-system-tts", ProtectorVoice.SYSTEM_TTS.voiceId)
+        assertEquals("TTS داخلی گوشی", ProtectorVoice.SYSTEM_TTS.persianName)
+        assertEquals("TTS داخلی گوشی", ProtectorVoice.SYSTEM_TTS.selectionLabel)
+        assertTrue(ProtectorVoice.SYSTEM_TTS.isSystemTts)
+        assertFalse(ProtectorVoice.SYSTEM_TTS.usesAlphaApi)
+        assertEquals(null, ProtectorVoice.SYSTEM_TTS.geminiVoiceName)
+        assertFalse(ProtectorVoice.DILARA.isSystemTts)
+        assertFalse(ProtectorVoice.FARID.isSystemTts)
+        assertFalse(ProtectorVoice.SHAHAB.isSystemTts)
+        assertFalse(ProtectorVoice.MAHTAB.isSystemTts)
         assertEquals("gemini-3.8-flash-tts", ProtectorVoicePlayer.GEMINI_TTS_MODEL)
     }
 
@@ -53,9 +74,36 @@ class VoiceTtsTest {
         assertEquals(ProtectorVoice.SHAHAB, AppSettingsStore(context).load().ttsVoice)
         val mahtab = store.save(AppSettingsState(ttsVoice = ProtectorVoice.MAHTAB))
         assertEquals(ProtectorVoice.MAHTAB, AppSettingsStore(context).load().ttsVoice)
+        val systemTts = store.save(AppSettingsState(ttsVoice = ProtectorVoice.SYSTEM_TTS))
+        assertEquals(ProtectorVoice.SYSTEM_TTS, systemTts.ttsVoice)
+        assertEquals(ProtectorVoice.SYSTEM_TTS, AppSettingsStore(context).load().ttsVoice)
         val back = store.save(AppSettingsState(ttsVoice = ProtectorVoice.DILARA))
         assertEquals(ProtectorVoice.DILARA, back.ttsVoice)
         assertEquals(ProtectorVoice.DILARA, AppSettingsStore(context).load().ttsVoice)
+    }
+
+    @Test
+    fun deviceTtsPersianLanguagePolicyIsExplicit() {
+        assertEquals("fa", DeviceTtsPolicy.persianLocale.language)
+        assertEquals("IR", DeviceTtsPolicy.persianLocale.country)
+        assertTrue(DeviceTtsPolicy.supportsPersian(TextToSpeech.LANG_AVAILABLE))
+        assertTrue(DeviceTtsPolicy.supportsPersian(TextToSpeech.LANG_COUNTRY_AVAILABLE))
+        assertTrue(DeviceTtsPolicy.supportsPersian(TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE))
+        assertFalse(DeviceTtsPolicy.supportsPersian(TextToSpeech.LANG_MISSING_DATA))
+        assertFalse(DeviceTtsPolicy.supportsPersian(TextToSpeech.LANG_NOT_SUPPORTED))
+        assertFalse(DeviceTtsPolicy.supportsPersian(TextToSpeech.ERROR))
+        assertTrue(
+            DeviceTtsPolicy.persianUnavailableMessage(TextToSpeech.LANG_MISSING_DATA)
+                .contains("دادهٔ صدای فارسی"),
+        )
+        assertTrue(
+            DeviceTtsPolicy.persianUnavailableMessage(TextToSpeech.LANG_NOT_SUPPORTED)
+                .contains("فارسی رو پشتیبانی نمی‌کنه"),
+        )
+        val utteranceId = DeviceTtsPolicy.utteranceId(generation = 12, index = 3)
+        assertEquals(12, DeviceTtsPolicy.generationFromUtteranceId(utteranceId))
+        assertEquals(3, DeviceTtsPolicy.indexFromUtteranceId(utteranceId))
+        assertEquals(null, DeviceTtsPolicy.generationFromUtteranceId("other"))
     }
 
     @Test

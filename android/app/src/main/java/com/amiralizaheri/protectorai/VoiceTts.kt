@@ -2,25 +2,32 @@ package com.amiralizaheri.protectorai
 
 import android.content.Context
 import android.media.MediaPlayer
+import android.speech.tts.TextToSpeech
+import android.speech.tts.UtteranceProgressListener
 import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.security.MessageDigest
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.Future
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * چهار صدای اصلی Protector AI، با انتخاب صریح کاربر:
- * دل‌آرا (زن) و فرید (مرد) از Worker، و شهاب (مرد، Charon) و مهتاب
+ * گزینه‌های خواندن Protector AI، با انتخاب صریح کاربر:
+ * دل‌آرا (زن) و فرید (مرد) از Worker، شهاب (مرد، Charon) و مهتاب
  * (زن، Kore) اول از API رسمی Gemini و اگر کلید Gemini نبود یا خطا داد،
- * از API آلفا؛ هر چهارتا فارسی و انگلیسی داخل همان جمله را با همان
- * یک صدا می‌خوانند.
+ * از API آلفا، و TTS داخلی گوشی از موتور پیش‌فرض نصب‌شده روی همان گوشی.
+ * چهار صدای اول فارسی و انگلیسی داخل همان جمله را با همان یک صدا
+ * می‌خوانند؛ کیفیت و زبان TTS داخلی به موتور و دادهٔ صدای نصب‌شده روی
+ * گوشی بستگی دارد.
  *
- * سنتز تازه آنلاین است و از Worker خود کاربر می‌گذرد (احراز هویت با همان
- * Secret مربوط به Worker که در حافظهٔ امن کوچک است؛ هیچ کلیدی داخل APK
- * نیست). فایل صوتی هر تکه روی گوشی کش می‌شود تا همان متن بعداً آفلاین
- * هم پخش شود؛ سنتز متن تازه آفلاین نیست و این را به کاربر شفاف می‌گوییم.
+ * سنتز تازهٔ چهار صدای اول آنلاین است و از Worker خود کاربر می‌گذرد
+ * (احراز هویت با همان Secret مربوط به Worker که در حافظهٔ امن کوچک است؛
+ * هیچ کلیدی داخل APK نیست). فایل صوتی هر تکه روی گوشی کش می‌شود تا همان
+ * متن بعداً آفلاین هم پخش شود؛ سنتز متن تازهٔ آن چهار صدا آفلاین نیست و
+ * این را به کاربر شفاف می‌گوییم. TTS داخلی گوشی اینترنت، Secret یا کلید
+ * نمی‌خواهد.
  */
 enum class ProtectorVoice(
     val voiceId: String,
@@ -28,14 +35,21 @@ enum class ProtectorVoice(
     val genderLabel: String,
     val usesAlphaApi: Boolean = false,
     val geminiVoiceName: String? = null,
+    val isSystemTts: Boolean = false,
 ) {
     DILARA("fa-IR-DilaraNeural", "دل‌آرا", "زن"),
     FARID("fa-IR-FaridNeural", "فرید", "مرد"),
     SHAHAB("shahab", "شهاب", "مرد", usesAlphaApi = true, geminiVoiceName = "Charon"),
-    MAHTAB("mahtab", "مهتاب", "زن", usesAlphaApi = true, geminiVoiceName = "Kore");
+    MAHTAB("mahtab", "مهتاب", "زن", usesAlphaApi = true, geminiVoiceName = "Kore"),
+    SYSTEM_TTS(
+        voiceId = "android-system-tts",
+        persianName = "TTS داخلی گوشی",
+        genderLabel = "داخلی گوشی",
+        isSystemTts = true,
+    );
 
     val selectionLabel: String
-        get() = "صدای $genderLabel، $persianName"
+        get() = if (isSystemTts) persianName else "صدای $genderLabel، $persianName"
 }
 
 object SpeechText {
@@ -94,6 +108,299 @@ object SpeechText {
 }
 
 class VoiceTtsException(message: String) : Exception(message)
+
+object DeviceTtsPolicy {
+    val persianLocale: Locale = Locale.Builder().setLanguage("fa").setRegion("IR").build()
+
+    fun supportsPersian(languageResult: Int): Boolean =
+        languageResult == TextToSpeech.LANG_AVAILABLE ||
+            languageResult == TextToSpeech.LANG_COUNTRY_AVAILABLE ||
+            languageResult == TextToSpeech.LANG_COUNTRY_VAR_AVAILABLE
+
+    fun persianUnavailableMessage(languageResult: Int): String = when (languageResult) {
+        TextToSpeech.LANG_MISSING_DATA ->
+            "TTS داخلی گوشی آماده نشد؛ دادهٔ صدای فارسی روی موتور پیش‌فرض گوشی نصب نیست. " +
+                "از تنظیمات TTS گوشی دادهٔ فارسی رو نصب کن یا یکی از چهار صدای دیگه رو انتخاب کن."
+        TextToSpeech.LANG_NOT_SUPPORTED ->
+            "TTS داخلی گوشی آماده نشد؛ موتور پیش‌فرض گوشی فارسی رو پشتیبانی نمی‌کنه. " +
+                "موتور TTS گوشی رو عوض کن یا یکی از چهار صدای دیگه رو انتخاب کن."
+        else ->
+            "TTS داخلی گوشی آماده نشد؛ موتور پیش‌فرض گوشی فارسی رو قبول نکرد. " +
+                "تنظیمات TTS گوشی رو بررسی کن یا یکی از چهار صدای دیگه رو انتخاب کن."
+    }
+
+    fun utteranceId(generation: Int, index: Int): String =
+        "protector-device-tts-$generation-$index"
+
+    fun generationFromUtteranceId(utteranceId: String?): Int? =
+        utteranceId
+            ?.removePrefix("protector-device-tts-")
+            ?.substringBefore('-')
+            ?.toIntOrNull()
+
+    fun indexFromUtteranceId(utteranceId: String?): Int? =
+        utteranceId
+            ?.removePrefix("protector-device-tts-")
+            ?.substringAfter('-', missingDelimiterValue = "")
+            ?.toIntOrNull()
+}
+
+/**
+ * خواندن با موتور پیش‌فرض TextToSpeech اندروید روی همان گوشی.
+ *
+ * سازندهٔ بدون نام موتور، موتور پیش‌فرض انتخاب‌شده در تنظیمات گوشی را
+ * می‌گیرد. این مسیر اینترنت، Secret یا کلید نمی‌خواهد. فارسی صریح انتخاب
+ * و نتیجه‌اش بررسی می‌شود؛ اگر دادهٔ فارسی نباشد یا موتور فارسی را
+ * پشتیبانی نکند، متن با زبان دیگری خوانده نمی‌شود و خطای فارسی روشن
+ * برمی‌گردد. متن بلند تکه‌تکه در صف همان موتور قرار می‌گیرد و توقف،
+ * صف و پخش جاری را واقعاً متوقف می‌کند.
+ */
+class DeviceTtsPlayer(context: Context) {
+    private data class Request(
+        val generation: Int,
+        val chunks: List<String>,
+        val ratePercent: Int,
+        val pitchPercent: Int,
+        val onStatus: (String) -> Unit,
+        val onFinished: () -> Unit,
+        val onFailure: (String) -> Unit,
+    )
+
+    private val lock = Any()
+    @Volatile private var engine: TextToSpeech? = null
+    @Volatile private var ready = false
+    @Volatile private var initFailed = false
+    @Volatile private var shutDown = false
+    @Volatile private var generation = 0
+    @Volatile private var activeRequest: Request? = null
+    private var pendingInitResult: Int? = null
+
+    val isSpeaking: Boolean get() = activeRequest != null
+
+    init {
+        val created = TextToSpeech(context.applicationContext) { result ->
+            handleInitResult(result)
+        }
+        synchronized(lock) {
+            engine = created
+            val pending = pendingInitResult
+            pendingInitResult = null
+            if (pending != null) {
+                // نتیجهٔ آماده‌سازی پیش از پایان سازنده رسیده بود؛ حالا پردازشش کن.
+                processInitResultLocked(pending)
+            }
+        }
+    }
+
+    fun speak(
+        text: String,
+        ratePercent: Int,
+        pitchPercent: Int,
+        onStatus: (String) -> Unit,
+        onFinished: () -> Unit,
+        onFailure: (String) -> Unit,
+    ) {
+        val chunks = SpeechText.chunks(text)
+        if (chunks.isEmpty()) {
+            onFailure("متنی واسه خواندن نیست.")
+            return
+        }
+        val request: Request
+        val shouldStart: Boolean
+        val alreadyFailed: Boolean
+        synchronized(lock) {
+            stopLocked()
+            request = Request(
+                generation = ++generation,
+                chunks = chunks,
+                ratePercent = ratePercent,
+                pitchPercent = pitchPercent,
+                onStatus = onStatus,
+                onFinished = onFinished,
+                onFailure = onFailure,
+            )
+            activeRequest = request
+            shouldStart = ready && !shutDown
+            alreadyFailed = initFailed || shutDown
+        }
+        when {
+            alreadyFailed -> fail(request, initFailureMessage())
+            shouldStart -> start(request)
+            else -> onStatus("در حال آماده‌کردن TTS داخلی گوشی…")
+        }
+    }
+
+    fun stop() {
+        synchronized(lock) { stopLocked() }
+    }
+
+    fun shutdown() {
+        val currentEngine: TextToSpeech?
+        synchronized(lock) {
+            shutDown = true
+            ready = false
+            stopLocked()
+            currentEngine = engine
+            engine = null
+        }
+        ignoreTtsErrors { currentEngine?.shutdown() }
+    }
+
+    private fun stopLocked() {
+        generation += 1
+        activeRequest = null
+        ignoreTtsErrors { engine?.stop() }
+    }
+
+    private fun handleInitResult(result: Int) {
+        val requestToStart: Request?
+        val requestToFail: Request?
+        synchronized(lock) {
+            if (engine == null) {
+                pendingInitResult = result
+                return
+            }
+            val outcome = processInitResultLocked(result)
+            requestToStart = outcome.first
+            requestToFail = outcome.second
+        }
+        requestToFail?.let { fail(it, initFailureMessage()) }
+        requestToStart?.let { start(it) }
+    }
+
+    /** باید داخل lock صدا زده شود؛ درخواست آمادهٔ شروع یا خطا را برمی‌گرداند. */
+    private fun processInitResultLocked(result: Int): Pair<Request?, Request?> {
+        if (shutDown) return null to null
+        if (result != TextToSpeech.SUCCESS) {
+            ready = false
+            initFailed = true
+            return null to activeRequest
+        }
+        val currentEngine = engine ?: return null to null
+        currentEngine.setOnUtteranceProgressListener(progressListener)
+        ready = true
+        initFailed = false
+        return activeRequest to null
+    }
+
+    private fun start(request: Request) {
+        val currentEngine = engine
+        if (currentEngine == null || shutDown) {
+            fail(request, initFailureMessage())
+            return
+        }
+        synchronized(lock) {
+            if (activeRequest?.generation != request.generation) return
+        }
+        val languageResult = runCatching {
+            currentEngine.setLanguage(DeviceTtsPolicy.persianLocale)
+        }.getOrDefault(TextToSpeech.ERROR)
+        if (!DeviceTtsPolicy.supportsPersian(languageResult)) {
+            ignoreTtsErrors { currentEngine.stop() }
+            fail(request, DeviceTtsPolicy.persianUnavailableMessage(languageResult))
+            return
+        }
+        ignoreTtsErrors { currentEngine.setSpeechRate(request.ratePercent / 100f) }
+        ignoreTtsErrors { currentEngine.setPitch(request.pitchPercent / 100f) }
+        request.onStatus("خواندن با TTS داخلی گوشی شروع شد.")
+        for ((index, chunk) in request.chunks.withIndex()) {
+            synchronized(lock) {
+                if (activeRequest?.generation != request.generation) return
+            }
+            val queueMode = if (index == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD
+            val result = runCatching {
+                currentEngine.speak(
+                    chunk,
+                    queueMode,
+                    null,
+                    DeviceTtsPolicy.utteranceId(request.generation, index),
+                )
+            }.getOrDefault(TextToSpeech.ERROR)
+            if (result != TextToSpeech.SUCCESS) {
+                ignoreTtsErrors { currentEngine.stop() }
+                fail(
+                    request,
+                    "TTS داخلی گوشی متن رو قبول نکرد و خواندن شروع نشد؛ " +
+                        "تنظیمات TTS گوشی رو بررسی کن یا یکی از چهار صدای دیگه رو انتخاب کن.",
+                )
+                return
+            }
+        }
+    }
+
+    private fun fail(request: Request, message: String) {
+        val shouldReport = synchronized(lock) {
+            if (activeRequest?.generation == request.generation) {
+                activeRequest = null
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldReport) request.onFailure(message)
+    }
+
+    private fun finish(request: Request, statusMessage: String) {
+        val shouldReport = synchronized(lock) {
+            if (activeRequest?.generation == request.generation) {
+                activeRequest = null
+                true
+            } else {
+                false
+            }
+        }
+        if (shouldReport) {
+            request.onStatus(statusMessage)
+            request.onFinished()
+        }
+    }
+
+    private fun initFailureMessage(): String =
+        "TTS داخلی گوشی آماده نشد؛ موتور پیش‌فرض TTS روی گوشی در دسترس نیست. " +
+            "تنظیمات TTS گوشی رو بررسی کن یا یکی از چهار صدای دیگه رو انتخاب کن."
+
+    private inline fun ignoreTtsErrors(block: () -> Unit) {
+        try {
+            block()
+        } catch (_: Exception) {
+            // خطای توقف یا خاموش‌کردن موتور نباید وضعیت رابط را خراب کند.
+        }
+    }
+
+    private val progressListener = object : UtteranceProgressListener() {
+        override fun onStart(utteranceId: String?) = Unit
+
+        override fun onDone(utteranceId: String?) {
+            val request = activeRequest ?: return
+            if (DeviceTtsPolicy.generationFromUtteranceId(utteranceId) != request.generation) return
+            if (DeviceTtsPolicy.indexFromUtteranceId(utteranceId) == request.chunks.lastIndex) {
+                finish(request, "خواندن با TTS داخلی گوشی تموم شد.")
+            }
+        }
+
+        @Deprecated("Deprecated in Java")
+        override fun onError(utteranceId: String?) {
+            onError(utteranceId, TextToSpeech.ERROR)
+        }
+
+        override fun onError(utteranceId: String?, errorCode: Int) {
+            val request = activeRequest ?: return
+            if (DeviceTtsPolicy.generationFromUtteranceId(utteranceId) != request.generation) return
+            ignoreTtsErrors { engine?.stop() }
+            fail(
+                request,
+                "خواندن با TTS داخلی گوشی کامل نشد؛ موتور پیش‌فرض گوشی خطا داد. " +
+                    "تنظیمات TTS گوشی رو بررسی کن یا یکی از چهار صدای دیگه رو انتخاب کن.",
+            )
+        }
+
+        override fun onStop(utteranceId: String?, interrupted: Boolean) {
+            val request = activeRequest ?: return
+            if (DeviceTtsPolicy.generationFromUtteranceId(utteranceId) != request.generation) return
+            finish(request, "خواندن با TTS داخلی گوشی متوقف شد.")
+        }
+    }
+}
 
 /**
  * پخش‌کنندهٔ صدای دل‌آرا و فرید: تکه‌به‌تکه سنتز از Worker، کش روی گوشی،
